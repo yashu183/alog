@@ -18,6 +18,7 @@ import (
 	"alog/internal/engine"
 	"alog/internal/event"
 	"alog/internal/history"
+	"alog/internal/index"
 	"alog/internal/record"
 	"alog/internal/shadow"
 	"alog/internal/store"
@@ -62,6 +63,9 @@ Usage:
 
   alog install <agent> [--shared | --global | --print]
                              hook alog into an agent (claude-code, cursor)
+  alog install vscode [--cursor] [--vsix FILE]
+                             editor extension: who wrote this line, prompt, decisions,
+                             restore any checkpoint
   alog uninstall <agent> [--shared | --global]
   alog hook <agent>          called by the agent's hooks; reads its hook JSON on stdin
   alog version
@@ -256,7 +260,10 @@ func cmdHook(args []string) error {
 // Cursor: the project's .cursor/hooks.json (Cursor has no local-only file), or
 // ~/.cursor/hooks.json with --global.
 func cmdInstall(args []string, install bool) error {
-	const usageLine = "usage: alog install|uninstall <claude-code | cursor> [--shared | --global | --print] [--dir D]"
+	const usageLine = "usage: alog install|uninstall <claude-code | cursor | vscode> [--shared | --global | --print] [--dir D]"
+	if len(args) > 0 && args[0] == "vscode" {
+		return cmdInstallEditor(args[1:], install)
+	}
 	if len(args) == 0 || (args[0] != "claude-code" && args[0] != cursor.AgentName) {
 		return errors.New(usageLine)
 	}
@@ -355,12 +362,27 @@ func cmdInstall(args []string, install bool) error {
 func cmdLog(args []string) error {
 	fs := flag.NewFlagSet("log", flag.ExitOnError)
 	n := fs.Int("n", 20, "number of entries to show (0 = all)")
+	asJSON := fs.Bool("json", false, "print entries as JSON (newest first)")
 	dir := fs.String("dir", ".", "project directory")
 	parseArgs(fs, args)
 
 	eng, err := engine.Open(*dir)
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		idx, err := index.Load(eng.Repo, eng.Store.Dir())
+		if err != nil {
+			return err
+		}
+		items := idx.Items
+		if *n > 0 && len(items) > *n {
+			items = items[:*n]
+		}
+		if items == nil {
+			items = []index.Item{}
+		}
+		return printJSON(items)
 	}
 	entries, err := eng.Repo.Log(*n)
 	if err != nil {
@@ -415,6 +437,7 @@ func cmdShow(args []string) error {
 func cmdWhy(args []string) error {
 	fs := flag.NewFlagSet("why", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print the result as JSON")
+	stdin := fs.Bool("stdin", false, "read the file's current text from stdin (an editor's unsaved buffer)")
 	dir := fs.String("dir", ".", "project directory")
 	pos := parseArgs(fs, args)
 	if len(pos) != 1 {
@@ -456,7 +479,11 @@ func cmdWhy(args []string) error {
 		return nil
 	}
 
-	origins, err := history.Why(eng.Repo, rel, start, end)
+	var contents io.Reader
+	if *stdin {
+		contents = os.Stdin
+	}
+	origins, err := history.WhyContents(eng.Repo, rel, start, end, contents)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such path") {
 			return fmt.Errorf("%s isn't in alog's history yet (new since the last snapshot, or ignored)", rel)

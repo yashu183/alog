@@ -3,6 +3,42 @@
 Git history for agent work. alog snapshots your project after every agent turn and
 records the prompt and decisions behind each change. It works with any agent. See [DESIGN.md](DESIGN.md).
 
+## Use it in any project
+
+```bash
+# once per machine
+go install ./cmd/alog                       # from this repo; puts alog in ~/go/bin
+echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc
+alog install vscode                         # editor extension (add --cursor for Cursor)
+ollama pull qwen3:8b                        # optional: decisions inferred by a local model
+
+# once per project
+cd ~/code/my-app
+alog install claude-code                    # or: alog install cursor · or: alog init + alog run -- <agent>
+```
+
+Then work with your agent as usual. Every turn becomes a checkpoint you can see in the editor
+(line annotations, the Checkpoints view) and the web view (`alog web --open`).
+
+Supported agents:
+
+| Agent | How | What alog gets |
+|---|---|---|
+| Claude Code | `alog install claude-code` (hooks) | prompts, every tool call, the agent's words (transcript), turn boundaries |
+| Cursor | `alog install cursor` (hooks) | prompts, tool calls, replies and thinking, turn boundaries |
+| Anything else (Aider, Codex CLI, Gemini CLI, scripts…) | `alog run -- <command>` | file checkpoints, turns guessed from quiet periods (no prompts) |
+| Any MCP-capable agent | `alog mcp` as an MCP server | decisions the agent logs itself (`log_decision`) |
+
+## In your editor (VS Code / Cursor)
+
+`alog install vscode` (or `--cursor`) adds:
+- **Line annotation:** the current line shows which agent turn wrote it, e.g. `◆ claude-code · turn 7 · 2 h ago · “add rate limiting…”`.
+  Hover for the full prompt, the session, the decisions and what was rejected, plus links:
+  **Open in alog web** (a localhost link to that turn), **Why this line**, and **Restore to this checkpoint…**.
+- **Checkpoints view** (alog icon in the activity bar): every turn, newest first. Click one to open it, or press ↺ to restore.
+- **Restore asks twice:** first what will change (files, pushes or deploys that can't be undone, a working agent), then
+  "Are you sure?". The current state is kept as a checkpoint, and the notification offers **Undo**.
+
 ## Build
 
 ```bash

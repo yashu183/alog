@@ -1,0 +1,56 @@
+{
+  "name": "alog",
+  "displayName": "alog: agent history",
+  "description": "See which agent turn wrote each line, with the prompt, session and decisions behind it, and restore any checkpoint.",
+  "version": "0.1.0",
+  "publisher": "alog-local",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Other", "SCM Providers"],
+  "main": "./extension.js",
+  "activationEvents": ["workspaceContains:.alog/repo/HEAD"],
+  "contributes": {
+    "commands": [
+      { "command": "alog.openTimeline", "title": "Open timeline", "category": "alog", "icon": "$(globe)" },
+      { "command": "alog.whyLine", "title": "Why this line? (open in web view)", "category": "alog", "icon": "$(search)" },
+      { "command": "alog.restore", "title": "Restore to checkpoint…", "category": "alog", "icon": "$(history)" },
+      { "command": "alog.openCheckpoint", "title": "Open in alog web", "category": "alog", "icon": "$(globe)" },
+      { "command": "alog.openWhy", "title": "Open this line's history in alog web", "category": "alog" },
+      { "command": "alog.refresh", "title": "Refresh", "category": "alog", "icon": "$(refresh)" },
+      { "command": "alog.toggleAnnotations", "title": "Toggle line annotations", "category": "alog" }
+    ],
+    "viewsContainers": {
+      "activitybar": [{ "id": "alog", "title": "alog", "icon": "media/alog.svg" }]
+    },
+    "views": {
+      "alog": [{ "id": "alog.checkpoints", "name": "Checkpoints" }]
+    },
+    "viewsWelcome": [
+      { "view": "alog.checkpoints", "contents": "alog isn't tracking this workspace yet.\nIn a terminal, run `alog install claude-code` (or `alog install cursor`, or `alog init`) in the project folder, then reload the window." }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "alog.openTimeline", "when": "view == alog.checkpoints", "group": "navigation" },
+        { "command": "alog.refresh", "when": "view == alog.checkpoints", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "alog.openCheckpoint", "when": "view == alog.checkpoints && viewItem == checkpoint", "group": "inline" },
+        { "command": "alog.restore", "when": "view == alog.checkpoints && viewItem == checkpoint", "group": "inline" }
+      ],
+      "editor/context": [
+        { "command": "alog.whyLine", "group": "alog" }
+      ],
+      "commandPalette": [
+        { "command": "alog.openCheckpoint", "when": "false" },
+        { "command": "alog.openWhy", "when": "false" }
+      ]
+    },
+    "configuration": {
+      "title": "alog",
+      "properties": {
+        "alog.path": { "type": "string", "default": "", "description": "Path to the alog binary. Empty: ~/go/bin/alog, Homebrew paths, then PATH." },
+        "alog.lineAnnotations": { "type": "boolean", "default": true, "description": "Show which agent turn wrote the current line, at the end of the line." }
+      }
+    }
+  }
+}

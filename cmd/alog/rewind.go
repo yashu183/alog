@@ -16,103 +16,137 @@ import (
 	"alog/internal/view"
 )
 
+// rewindPlan is what a rewind would do, worked out before anything changes.
+type rewindPlan struct {
+	Target      string        `json:"target"`
+	Description string        `json:"description"`
+	Kind        string        `json:"kind"`
+	Turn        int           `json:"turn,omitempty"`
+	Prompt      string        `json:"prompt,omitempty"`
+	Changes     []fileChange  `json:"changes"`
+	Unsaved     bool          `json:"unsaved"` // changes since the last snapshot, saved first
+	Effects     []planEffect  `json:"effects"` // flagged actions since then: not undone
+	OpenTurns   []planSession `json:"open_turns"`
+	GitNow      string        `json:"git_now,omitempty"`
+	GitThen     string        `json:"git_then,omitempty"`
+	NothingToDo bool          `json:"nothing_to_do"`
+}
+
+type fileChange struct {
+	Action string `json:"action"` // restore, revert or delete
+	Path   string `json:"path"`
+}
+
+type planEffect struct {
+	Turn   int    `json:"turn"`
+	Step   int    `json:"step"`
+	Label  string `json:"label"`
+	Detail string `json:"detail"`
+}
+
+type planSession struct {
+	Agent   string `json:"agent"`
+	Session string `json:"session"`
+	Turn    int    `json:"turn"`
+}
+
+func planRewind(eng *engine.Engine, ref string) (rewindPlan, string, error) {
+	target, n, err := history.Resolve(eng.Repo, ref)
+	if err != nil {
+		return rewindPlan{}, "", err
+	}
+	head, err := eng.Repo.Head()
+	if err != nil {
+		return rewindPlan{}, "", err
+	}
+	plan := rewindPlan{Target: target.Hash, Description: describeSnapshot(target, n), Kind: string(n.Kind), Turn: n.Turn,
+		Prompt: engine.FirstLine(n.Prompt), Changes: []fileChange{}, Effects: []planEffect{}, OpenTurns: []planSession{}}
+
+	changes, err := eng.Repo.Diff(head, target.Hash)
+	if err != nil {
+		return plan, head, err
+	}
+	actions := map[string]string{"A": "restore", "M": "revert", "D": "delete"}
+	for _, c := range changes {
+		plan.Changes = append(plan.Changes, fileChange{Action: actions[c[0]], Path: c[1]})
+	}
+	if plan.Unsaved, err = eng.Repo.Dirty(); err != nil {
+		return plan, head, err
+	}
+	plan.NothingToDo = len(changes) == 0 && !plan.Unsaved
+
+	entries, err := eng.Repo.Log(0)
+	if err != nil {
+		return plan, head, err
+	}
+	for _, t := range engine.EffectsSince(entries, target.Hash, n) {
+		for _, e := range t.Note.Effects {
+			plan.Effects = append(plan.Effects, planEffect{Turn: t.Note.Turn, Step: e.Step, Label: e.Label, Detail: e.Detail})
+		}
+	}
+	if g := n.GitAfter; g != nil && g.Head != "" {
+		if _, cur := shadow.ProjectHead(eng.Store.Root); cur != "" && cur != g.Head {
+			plan.GitNow, plan.GitThen = cur, g.Head
+		}
+	}
+	open, err := eng.OpenTurns()
+	for _, s := range open {
+		plan.OpenTurns = append(plan.OpenTurns, planSession{Agent: s.Agent, Session: s.Session, Turn: s.Turn})
+	}
+	return plan, head, err
+}
+
 func cmdRewind(args []string) error {
 	fs := flag.NewFlagSet("rewind", flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "show what would change without changing anything")
 	yes := fs.Bool("yes", false, "don't ask for confirmation")
 	force := fs.Bool("force", false, "rewind even while an agent turn is in progress")
+	asJSON := fs.Bool("json", false, "print the plan (with --dry-run) or the result as JSON; needs --yes to rewind")
 	dir := fs.String("dir", ".", "project directory")
 	pos := parseArgs(fs, args)
 	if len(pos) != 1 {
-		return errors.New("usage: alog rewind <ref> [--dry-run] [--yes] [--force]\n  ref: as for alog show (hash, turn, session:turn, turn.step)")
+		return errors.New("usage: alog rewind <ref> [--dry-run] [--yes] [--force] [--json]\n  ref: as for alog show (hash, turn, session:turn, turn.step)")
 	}
 
 	eng, err := engine.Open(*dir)
 	if err != nil {
 		return err
 	}
-	target, n, err := history.Resolve(eng.Repo, pos[0])
+	plan, head, err := planRewind(eng, pos[0])
 	if err != nil {
 		return err
 	}
-	head, err := eng.Repo.Head()
-	if err != nil {
-		return err
+	if *asJSON && *dryRun {
+		return printJSON(plan)
 	}
-	color := colorEnabled()
-	p := view.Painter(color)
-
-	fmt.Printf("Rewind %s to %s\n", eng.Store.Root, describeSnapshot(target, n))
-
-	changes, err := eng.Repo.Diff(head, target.Hash)
-	if err != nil {
-		return err
+	if !*asJSON {
+		printPlan(eng, plan, *dryRun || !*force)
 	}
-	dirty, err := eng.Repo.Dirty()
-	if err != nil {
-		return err
-	}
-	if len(changes) == 0 && !dirty {
-		fmt.Println("The files already match that snapshot. Nothing to do.")
+	if plan.NothingToDo {
+		if *asJSON {
+			return printJSON(map[string]any{"done": false, "nothing_to_do": true})
+		}
 		return nil
 	}
-	fmt.Printf("\nFiles that will change (%d):\n", len(changes))
-	verbs := map[string]string{"A": p.Green("restore"), "M": p.Yellow("revert "), "D": p.Red("delete ")}
-	for i, c := range changes {
-		if i == 30 {
-			fmt.Printf("  … and %d more\n", len(changes)-30)
-			break
-		}
-		fmt.Printf("  %s %s\n", verbs[c[0]], c[1])
-	}
-	if dirty {
-		fmt.Println(p.Dim("  Changes since the last snapshot are saved first, so this rewind can be undone."))
-	}
-
-	entries, err := eng.Repo.Log(0)
-	if err != nil {
-		return err
-	}
-	if fx := engine.EffectsSince(entries, target.Hash, n); len(fx) > 0 {
-		fmt.Println("\n" + p.Red("These happened after that snapshot and can't be undone by restoring files:"))
-		for _, t := range fx {
-			for _, e := range t.Note.Effects {
-				fmt.Printf("  ⚠ turn %d step %d · %s: %s\n", t.Note.Turn, e.Step, e.Label, e.Detail)
-			}
-		}
-	}
-	if g := n.GitAfter; g != nil && g.Head != "" {
-		if _, cur := shadow.ProjectHead(eng.Store.Root); cur != "" && cur != g.Head {
-			fmt.Printf("\n%s\n", p.Dim(fmt.Sprintf("Your git is at %s, but was at %s then. alog doesn't touch .git: run `git checkout %s` yourself if you want that too.",
-				short(cur), short(g.Head), short(g.Head))))
-		}
-	}
-
-	open, err := eng.OpenTurns()
-	if err != nil {
-		return err
-	}
-	if len(open) > 0 && !*force {
+	if len(plan.OpenTurns) > 0 && !*force && !*dryRun {
 		var names []string
-		for _, s := range open {
+		for _, s := range plan.OpenTurns {
 			names = append(names, fmt.Sprintf("%s turn %d (%s)", s.Agent, s.Turn, short12(s.Session)))
 		}
-		msg := fmt.Sprintf("an agent turn is in progress: %s.\nRewinding under a working agent mixes up its files. Let it finish, or pass --force", strings.Join(names, ", "))
-		if *dryRun {
-			fmt.Println("\n" + p.Yellow("Note: "+msg+"."))
-		} else {
-			return errors.New(msg)
-		}
+		return fmt.Errorf("an agent turn is in progress: %s.\nRewinding under a working agent mixes up its files. Let it finish, or pass --force", strings.Join(names, ", "))
 	}
 	if *dryRun {
 		fmt.Println("\n(dry run: nothing changed)")
 		return nil
 	}
+	if *asJSON && !*yes {
+		return errors.New("--json needs --yes to rewind (or --dry-run for the plan)")
+	}
 	if !*yes && !confirm("\nRewind now?") {
 		return errors.New("cancelled")
 	}
 
-	res, err := eng.Rewind(target.Hash)
+	res, err := eng.Rewind(plan.Target)
 	if err != nil {
 		return err
 	}
@@ -120,9 +154,54 @@ func cmdRewind(args []string) error {
 	if res.Saved != "" {
 		undo = res.Saved
 	}
+	if *asJSON {
+		return printJSON(map[string]any{"done": true, "written": orEmpty(res.Written), "deleted": orEmpty(res.Deleted),
+			"undo": undo, "snapshot": res.Commit})
+	}
 	fmt.Printf("\nRewound: %d %s restored or reverted, %d deleted.\n", len(res.Written), plural(len(res.Written), "file", "files"), len(res.Deleted))
 	fmt.Printf("Undo with: alog rewind %s\n", short(undo))
 	return nil
+}
+
+func printPlan(eng *engine.Engine, plan rewindPlan, noteOpen bool) {
+	p := view.Painter(colorEnabled())
+	fmt.Printf("Rewind %s to %s\n", eng.Store.Root, plan.Description)
+	if plan.NothingToDo {
+		fmt.Println("The files already match that snapshot. Nothing to do.")
+		return
+	}
+	fmt.Printf("\nFiles that will change (%d):\n", len(plan.Changes))
+	verbs := map[string]string{"restore": p.Green("restore"), "revert": p.Yellow("revert "), "delete": p.Red("delete ")}
+	for i, c := range plan.Changes {
+		if i == 30 {
+			fmt.Printf("  … and %d more\n", len(plan.Changes)-30)
+			break
+		}
+		fmt.Printf("  %s %s\n", verbs[c.Action], c.Path)
+	}
+	if plan.Unsaved {
+		fmt.Println(p.Dim("  Changes since the last snapshot are saved first, so this rewind can be undone."))
+	}
+	if len(plan.Effects) > 0 {
+		fmt.Println("\n" + p.Red("These happened after that snapshot and can't be undone by restoring files:"))
+		for _, e := range plan.Effects {
+			fmt.Printf("  ⚠ turn %d step %d · %s: %s\n", e.Turn, e.Step, e.Label, e.Detail)
+		}
+	}
+	if plan.GitThen != "" {
+		fmt.Printf("\n%s\n", p.Dim(fmt.Sprintf("Your git is at %s, but was at %s then. alog doesn't touch .git: run `git checkout %s` yourself if you want that too.",
+			short(plan.GitNow), short(plan.GitThen), short(plan.GitThen))))
+	}
+	if len(plan.OpenTurns) > 0 && noteOpen {
+		fmt.Println("\n" + p.Yellow(fmt.Sprintf("Note: %d agent turn(s) in progress. Rewinding under a working agent mixes up its files.", len(plan.OpenTurns))))
+	}
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 func cmdFork(args []string) error {

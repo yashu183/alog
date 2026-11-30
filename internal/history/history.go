@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -288,7 +289,13 @@ type Origin struct {
 // the snapshots that last changed them, grouped in order of first appearance.
 // start <= 0 means the whole file.
 func Why(repo shadow.Repo, path string, start, end int) ([]Origin, error) {
-	lines, err := repo.Blame(path, start, end)
+	return WhyContents(repo, path, start, end, nil)
+}
+
+// WhyContents is Why for the given text of the file (an editor's unsaved
+// buffer); nil means the file on disk.
+func WhyContents(repo shadow.Repo, path string, start, end int, contents io.Reader) ([]Origin, error) {
+	lines, err := repo.BlameContents(path, start, end, contents)
 	if err != nil {
 		return nil, err
 	}

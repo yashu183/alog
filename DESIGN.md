@@ -172,6 +172,32 @@ hooks disabled, `--cleanup=verbatim` (so prompt lines starting with `#` survive)
     - `why` paths are resolved inside the project.
     - The page inserts recorded text with `textContent` only.
   - The page polls `/api/log` every 5 s, so it stays live while agents work.
+  - Prompts, summaries and decisions render as Markdown through `md.js`, a small parser that returns an AST. The page builds
+    DOM from it with `textContent`, and only `http(s)` / `mailto` links are kept.
+
+## Editor extension (VS Code / Cursor)
+
+`editors/vscode` is plain JavaScript with no dependencies, embedded in the binary. `alog install vscode` packages it
+as a `.vsix` in Go (zip plus manifest) and installs it with the editor's own CLI.
+All data comes from the CLI, so the extension holds no history of its own.
+
+- **Line annotation:** on cursor move (debounced 250 ms), it runs `alog why <file>:<line> --stdin --json` with the editor's buffer
+  on stdin. Blame runs against the unsaved text (`git blame --contents -`), so line numbers stay right while typing.
+  Results are cached by document version and line. The decoration sits at the end of the line, and its `hoverMessage` is the card.
+- **Hover card:**
+  - Contents: kind and turn, agent, session, time and duration, git ref, checkpoint hash, the prompt, the decisions about
+    this file (or all of them), and flagged actions.
+  - Recorded text is Markdown-escaped, so a prompt can't inject links.
+  - Links are commands: `alog.openCheckpoint` and `alog.openWhy` open that turn, or the line's `why` page, in the system
+    browser (`vscode.env.openExternal` on the project's own `alog web --port 0`), and `alog.restore` restores.
+    Only these three commands are trusted in the hover.
+- **Checkpoints view:** `alog log --json`, refreshed when `.alog/repo/refs` changes.
+- **Restore:**
+  1. `alog rewind <hash> --dry-run --json` gives a plan (changes, unsaved work, effects since then, open turns, git).
+  2. Modal 1 shows the plan. Modal 2 asks "Are you sure?".
+  3. Unsaved editors in the project are saved, so they're part of the checkpoint taken first.
+  4. `alog rewind --yes --json` runs, with `--force` only when the user was warned about a working agent.
+  5. The notification offers Undo, which asks twice again.
 
 ## Storage layout
 
@@ -235,3 +261,4 @@ text sent to the model is redacted too. Snapshots hold the files as they are, so
 5. ✅ **`alog run -- <cmd>`** wrapper for any agent, **Cursor adapter**, **MCP `log_decision` server** (`alog mcp`)
 6. ✅ **`alog rewind`** (saved first, undoable) / **`alog fork`** (git worktree + snapshot), **flags for actions outside the project**, the **`"snapshot": "step"`** setting with `turn.step` references
 7. ✅ **Search index** (`.alog/index.json`, incremental, JSON instead of SQLite) with **`alog search`**, and the **`alog web`** timeline
+8. ✅ **Editor extension** (VS Code / Cursor): who wrote this line, with prompt, session and decisions; localhost links; restore any checkpoint with two confirmations

@@ -82,6 +82,15 @@ func TestAPI(t *testing.T) {
 		t.Errorf("unknown ref: %d", rec.Code)
 	}
 
+	rec, _ = get(t, h, host, "/api/patch/1")
+	if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "diff --git a/app.go b/app.go") ||
+		!strings.Contains(rec.Header().Get("Content-Disposition"), `attachment; filename="alog-`) {
+		t.Errorf("patch: %d %q %q", rec.Code, rec.Header().Get("Content-Disposition"), rec.Body.String())
+	}
+	if rec, _ := get(t, h, host, "/api/patch/nope"); rec.Code != 404 {
+		t.Errorf("unknown patch ref: %d", rec.Code)
+	}
+
 	_, body = get(t, h, host, "/api/search?q=rename")
 	if hits := body["hits"].([]any); len(hits) != 1 {
 		t.Errorf("search: %v", body)
@@ -109,8 +118,11 @@ func TestAPI(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "app.js") {
 		t.Errorf("index: %d", rec.Code)
 	}
-	if rec, _ := get(t, h, host, "/app.js"); rec.Code != 200 || strings.Contains(rec.Body.String(), "innerHTML") {
-		t.Errorf("app.js: %d (and it must never use innerHTML)", rec.Code)
+	for _, js := range []string{"/app.js", "/md.js", "/theme.js"} {
+		rec, _ := get(t, h, host, js)
+		if body := rec.Body.String(); rec.Code != 200 || strings.Contains(body, "innerHTML") || strings.Contains(body, "insertAdjacentHTML") || strings.Contains(body, "outerHTML") {
+			t.Errorf("%s: %d (and it must never inject HTML strings)", js, rec.Code)
+		}
 	}
 }
 
@@ -130,5 +142,16 @@ func TestGuard(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST: %d", rec.Code)
+	}
+}
+
+// TestMarkdownJS runs the Node tests of the page's Markdown parser.
+func TestMarkdownJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	if out, err := exec.Command(node, "--test", "md.test.js").CombinedOutput(); err != nil {
+		t.Fatalf("md.test.js: %v\n%s", err, out)
 	}
 }

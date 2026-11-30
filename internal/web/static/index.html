@@ -6,6 +6,8 @@
 <title>alog</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1l7 7-7 7-7-7z' fill='%234f6bed'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+<script src="md.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -21,6 +23,7 @@
     <input id="why" type="text" autocomplete="off" spellcheck="false" placeholder="why  file.go:42" aria-label="Why: file and line">
   </form>
   <span class="live" id="live" title="Refreshes while agents work">live</span>
+  <button id="theme" class="icon-btn" type="button" title="Theme: auto (follows your system)" aria-label="Switch theme">◐</button>
 </header>
 <main>
   <nav id="timeline" class="timeline" aria-label="History"></nav>

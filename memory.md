@@ -174,6 +174,65 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
   - The diff is cut at 400 KB.
 - **Checked the page in headless Chrome** with this repo's history. The `•` / `◦` glyphs that tell logged and inferred decisions apart in the terminal looked identical at web sizes, so the web view uses words instead ("2 logged" / "3 inferred" badges, an "inferred" tag and a dashed border on inferred cards). The "why" view now shows only the decisions about that file, like the CLI.
 
+### 2026-11-30: Step 8 decisions (editor extension)
+
+- **What the user asked for** (with a screenshot of a GitLens-style blame on a line in VS Code):
+  - The same thing for agent history: the user prompt and session details on the line.
+  - A localhost link that opens the web view with the decisions.
+  - Checkpoints for all file changes, where clicking one restores to that point and asks a second time even after the click.
+- **VS Code extension, which works in Cursor too** (VS Code is installed here). It's plain JS with zero npm dependencies. The formatting (`format.js`) is kept free of the VS Code API, so Node can test it.
+- **The CLI is the only data source.** The extension shells out to `alog why --json --stdin`, `alog log --json` and `alog rewind --dry-run/--yes --json`. Three CLI additions came with this:
+  - `why --stdin` (blame against the editor's unsaved buffer via `git blame --contents -`)
+  - `log --json` (from the index)
+  - `rewind --json`, with the plan and the result restructured into `planRewind` / `printPlan`.
+- **The annotation is a decoration at the end of the line**, with its `hoverMessage` as the card (the GitLens approach), so hovering the code itself doesn't pop it up.
+- **Hover safety:** recorded text is Markdown-escaped (a prompt containing `[x](javascript:…)` stays text, which is tested), and command links are trusted only for `alog.restore` and `alog.openCheckpoint`.
+- **Real localhost links:** the extension starts one `alog web --port 0` per tracked workspace folder and reads the URL from its output. Hovers show the actual `http://127.0.0.1:<port>/#/s/<hash>` link, plus a "Why this line" link.
+- **Restore asks twice, as requested.**
+  1. The first modal shows the plan: files with restore/revert/delete, unsaved work saved first, pushes or deploys since then that can't be undone, a working agent, and the git note.
+  2. The second asks "Are you sure? N files will be overwritten or deleted".
+  - Unsaved editors are saved first, so they're inside the safety checkpoint.
+  - `--force` is passed only if the user was shown the working-agent warning.
+  - The result notification has Undo, which goes through the same two confirmations.
+- **Install without npm or the marketplace:** the extension files are embedded in the Go binary, `alog install vscode` builds the `.vsix` (zip, `[Content_Types].xml` and `extension.vsixmanifest`) and runs `code --install-extension`. `--cursor` targets Cursor, `--vsix FILE` only writes the package, and `alog uninstall vscode` removes it.
+- **Testing the extension without downloading VS Code:** `extension.test.js` loads `extension.js` against a mock `vscode` module, with the real alog binary and a real project. It covers the annotation and hover, cancelling at the second confirmation (files untouched), confirming twice (restored), and Undo (asked twice again, files back). `go test ./editors/vscode` builds alog and runs it, and skips it without Node.
+  - That test caught a real bug: multi-line prompts were collapsed onto one line in the hover.
+
+### 2026-11-30: Step 8 follow-up (Markdown in the web view, browser links)
+
+- **The web view renders Markdown** (asked for: prompts and summaries were plain text).
+  - `static/md.js` is a small parser written for alog, with no library. It returns an AST of plain objects, and `app.js` builds DOM nodes from it with `textContent`, so recorded text still can never inject HTML or script.
+  - Covers headings (shifted down two levels to sit under the page's own), paragraphs, bold, italic, strikethrough, inline and fenced code, nested lists, quotes, GFM tables with alignment, rules, links and bare URLs.
+  - Only `http(s)` and `mailto` links become links (`javascript:` / `data:` / relative stay text). They open in a new tab with `noopener noreferrer`.
+  - Used for prompts, agent summaries, decision text and evidence, and timeline titles.
+  - The server test now also checks that `md.js` never uses `innerHTML` / `outerHTML` / `insertAdjacentHTML`.
+- **Bug caught on real data:** the stage 8 turn's summary froze the page. The parser's shared sticky regexes were reused by the recursive parse inside `**bold**`, which reset their `lastIndex`, so the outer loop went backwards forever.
+  - Fixed by saving the match end before recursing, and always moving forward.
+  - Found by bisecting the real summary down to one line in a worker with a timeout. A regression test was added, and every prompt, summary and decision in this repo (194 texts) now parses, in 170 ms total.
+- **Hover links open the system browser** (asked for: the links should work in external browsers, without the raw URL at the bottom).
+  - The hover's "Open in alog web" and "Why this line" are now `command:` links (`alog.openCheckpoint`, the new `alog.openWhy`), which call `vscode.env.openExternal`. Before, they were plain http links, which VS Code may route elsewhere.
+  - The printed URL is gone, and the links have tooltips.
+  - The extension test clicks them and checks the localhost URLs that reach the browser.
+
+- **Harness messages render as cards** (asked for: a raw `<task-notification>` prompt). Claude Code sends background-task results (`<task-notification>…`) and subagent reports (`<agent-message from=…>`) as prompts.
+  - The page recognises a prompt that is one XML-like message and shows a card: "Background task finished" with a status pill and the summary as the headline, the other fields as a small table, and "Report from a subagent" with the harness preamble as a faint note and the report as Markdown.
+  - The section is titled "Message: sent by the agent's tooling, not typed by a person".
+  - Timeline and why titles use short labels (`⚙ <summary>`, `↩ Report from a subagent`).
+  - Parsing is regex-based and only reads text: nothing is ever treated as HTML.
+- **Light theme with a switch** (Auto, Light, Dark; ◐ ☀ ☾ in the header).
+  - `theme.js` loads before the CSS paints (no flash, no inline script, so the CSP is unchanged), sets `data-theme`, remembers the choice in localStorage, and follows the system in Auto.
+  - The light palette was redone with soft shadows on cards, and `color-scheme` is set so native controls match.
+- **Copy as Markdown** wherever it's useful:
+  - the whole snapshot (one Markdown document with prompt, decisions, flagged actions, summary, steps, files and the diff in a ```diff block, ready for a PR or ticket);
+  - the checkpoint hash, the prompt (raw), each decision, all decisions, the summary, the flagged commands, the whole diff, and each file's diff (the button sits in the file header without folding it).
+  - It uses `navigator.clipboard` (127.0.0.1 is a secure context), with a textarea fallback, and shows "Copied" briefly.
+- Checked in headless Chrome, dark and light (`--blink-settings=preferredColorScheme=1`), on real turns. That caught a border drawn around every line inside code blocks, now fixed.
+- **Copy buttons show only on hover** (asked for). Each section (heading plus content) is now one `<section class="sec">`.
+  - A section's button appears while it is hovered. Decision cards, notification cards and file diffs show their own.
+  - They are also shown on keyboard focus and right after copying, and always on touch screens (`hover: none`).
+- **Diffs copy as a patch** (asked for): plain `git` patch text with no Markdown fences, for the whole snapshot and per file. There's also a **Download .patch** link, served by the new `/api/patch/{ref}` as `alog-<hash7>.patch` (attachment).
+  - The whole-turn "Copy as Markdown" keeps a ```diff block, since that is a Markdown document.
+  - Verified that the downloaded patch reverses cleanly with `git apply -R` (a modified, a deleted and an added file).
 ---
 
 ## Progress
@@ -230,6 +289,12 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **On this repo's real history:** `alog search extraction` found the right turns with snippets, and `.alog/index.json` was about 70 KB for 22 turns.
   - `alog web` served the timeline. A foreign Host got 403.
   - Headless Chrome screenshots of a turn, a search and a `why` range looked right, after the glyph fix above.
+
+### 2026-11-30: Step 8 (editor extension) ✅ done and verified
+- New: `editors/vscode` (`package.json`, `extension.js`, `format.js`, `media/alog.svg`, README, `vsix.go` to embed and package it, and tests), `cmd/alog/editor.go` (`alog install|uninstall vscode`), `why --stdin`, `log --json`, `rewind --json`.
+- **Verification:** `go vet` and `gofmt` clean, all Go tests passing, and the Node tests pass (formatting 4, extension flow 1, run from `go test`).
+  - The CLI's JSON was checked by hand in a scratch project. `why --stdin` with a line inserted above still found the right turn.
+- **Installed into this machine's VS Code** (`alog-local.alog@0.1.0`). Not yet seen in a live window: needs a reload of the open VS Code window.
 ---
 
 ## Known limits / open issues
@@ -256,7 +321,9 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - Resolving references and `why <file>` still read git on every call; only search and the web timeline use the index. Fine for now, and easy to move onto the index if histories get large.
 - Search is substring matching with simple weights: no stemming, typo tolerance or relevance model. SQLite FTS would add those if needed.
 - Claude Code reports background-task and subagent notifications (`<task-notification>`, `<agent-message …>`) as prompts, so they show as turns with that text as the prompt. They're real turns (the agent acted on them), but they could be labelled better.
-- The web view is read-only on purpose: no rewind or fork buttons. Those stay in the CLI, where they ask for confirmation.
+- The web view is read-only on purpose: no rewind or fork buttons. Restoring happens in the CLI or the editor extension, which both confirm (the extension twice).
+- The extension was tested against a mocked VS Code API, not yet in a live window. Each tracked workspace folder starts one `alog web` process while the window is open.
+- The line annotation runs `alog why` (one `git blame` of a line) per cursor move after 250 ms, cached per document version. Fine for normal files, but it may lag on huge files.
 
 ---
 
@@ -268,3 +335,4 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 5. ✅ `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
 6. ✅ `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
 7. ✅ Search index (JSON, not SQLite) with `alog search`, and the `alog web` timeline
+8. ✅ Editor extension (VS Code / Cursor): line annotation with prompt, session and decisions, localhost links, a Checkpoints view, restore with two confirmations

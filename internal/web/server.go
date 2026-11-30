@@ -50,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("GET /api/log", s.apiLog)
 	mux.HandleFunc("GET /api/show/{ref}", s.apiShow)
+	mux.HandleFunc("GET /api/patch/{ref}", s.apiPatch)
 	mux.HandleFunc("GET /api/search", s.apiSearch)
 	mux.HandleFunc("GET /api/why", s.apiWhy)
 	return s.guard(mux)
@@ -115,6 +116,28 @@ func (s *Server) apiShow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, map[string]any{"turn": t, "patch": patch})
+}
+
+// apiPatch serves a snapshot's diff as a .patch file (applies with git apply,
+// paths relative to the project root).
+func (s *Server) apiPatch(w http.ResponseWriter, r *http.Request) {
+	e, n, err := history.Resolve(s.Eng.Repo, r.PathValue("ref"))
+	if err != nil {
+		fail(w, err, http.StatusNotFound)
+		return
+	}
+	if n.Kind == record.Baseline {
+		fail(w, errors.New("the baseline has no diff: it is the whole project"), http.StatusBadRequest)
+		return
+	}
+	patch, err := s.Eng.Repo.Patch(e.Hash, false)
+	if err != nil {
+		fail(w, err, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/x-diff; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="alog-%s.patch"`, e.Hash[:7]))
+	_, _ = w.Write([]byte(patch))
 }
 
 func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {

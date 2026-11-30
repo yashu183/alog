@@ -14,11 +14,176 @@ function el(tag, attrs, ...kids) {
     if (k === "class") n.className = v;
     else n.setAttribute(k, v);
   }
-  for (const k of kids.flat()) {
+  for (const k of kids.flat(Infinity)) {
     if (k === undefined || k === null || k === false) continue;
     n.append(k instanceof Node ? k : document.createTextNode(String(k)));
   }
   return n;
+}
+
+// ---------- Markdown (see md.js: an AST of plain objects, built with textContent) ----------
+
+function mdInline(nodes) {
+  return nodes.map((n) => {
+    switch (n.t) {
+      case "text": return document.createTextNode(n.v);
+      case "code": return el("code", {}, n.v);
+      case "strong": return el("strong", {}, mdInline(n.c));
+      case "em": return el("em", {}, mdInline(n.c));
+      case "del": return el("del", {}, mdInline(n.c));
+      case "a": return el("a", { href: n.href, target: "_blank", rel: "noopener noreferrer" }, mdInline(n.c));
+      default: return document.createTextNode("");
+    }
+  });
+}
+
+function mdBlocks(nodes) {
+  return nodes.map((b) => {
+    switch (b.t) {
+      case "p": return el("p", {}, mdInline(b.c));
+      case "h": return el("h" + Math.min(6, b.level + 2), {}, mdInline(b.c)); // keep them below the page's own headings
+      case "hr": return el("hr", {});
+      case "pre": return el("pre", { class: "code" }, el("code", { "data-lang": b.lang || null }, b.v));
+      case "quote": return el("blockquote", {}, mdBlocks(b.c));
+      case "ul": case "ol":
+        return el(b.t, { start: b.t === "ol" && b.start !== 1 ? String(b.start) : null },
+          b.items.map((it) => el("li", {}, Array.isArray(it) && it.length && it[0].t && "c" in it[0] && ["p", "ul", "ol", "pre", "quote", "h", "table", "hr"].includes(it[0].t) ? mdBlocks(it) : mdInline(it))));
+      case "table":
+        return el("div", { class: "table-wrap" }, el("table", {},
+          el("thead", {}, el("tr", {}, b.head.map((c, i) => el("th", { style: null, class: b.align[i] ? "al-" + b.align[i] : null }, mdInline(c))))),
+          el("tbody", {}, b.rows.map((r) => el("tr", {}, r.map((c, i) => el("td", { class: b.align[i] ? "al-" + b.align[i] : null }, mdInline(c))))))));
+      default: return document.createTextNode("");
+    }
+  });
+}
+
+const markdown = (text) => el("div", { class: "md" }, mdBlocks(md.parse(text || "")));
+const mdLine = (text) => mdInline(md.inline(text || ""));
+
+// ---------- prompts the agent's harness sent (task notifications, subagent reports) ----------
+
+// parseTagged recognises prompts that are one XML-like message, e.g.
+// <task-notification><status>failed</status>…</task-notification>. These come
+// from the agent's tooling, not from a person. Returns null for normal prompts.
+function parseTagged(text) {
+  const m = (text || "").trim().match(/^<([a-zA-Z][\w-]*)((?:\s+[\w-]+="[^"]*")*)\s*>([\s\S]*?)(?:<\/\1>\s*)?$/);
+  if (!m) return null;
+  const attrs = {};
+  for (const a of m[2].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = a[2];
+  const fields = [];
+  const body = m[3].replace(/<([a-zA-Z][\w-]*)>([\s\S]*?)<\/\1>/g, (_, name, value) => { fields.push({ name, value: value.trim() }); return ""; });
+  return { tag: m[1], attrs, fields, body: dedent(body).trim() };
+}
+
+function dedent(s) {
+  const lines = s.split("\n");
+  const ind = Math.min(...lines.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length));
+  return Number.isFinite(ind) && ind > 0 ? lines.map((l) => l.slice(ind)).join("\n") : s;
+}
+
+const field = (t, name) => (t.fields.find((f) => f.name === name) || {}).value || "";
+const TAG_TITLES = { "task-notification": "Background task finished", "agent-message": "Report from a subagent" };
+const humanTag = (tag) => TAG_TITLES[tag] || tag.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+// promptTitle is the one-line label for the timeline and search.
+function promptTitle(prompt) {
+  const t = parseTagged(prompt);
+  if (!t) return null;
+  if (t.tag === "task-notification") {
+    const status = field(t, "status");
+    return `⚙ ${field(t, "summary") || "Background task finished"}${status && !field(t, "summary").toLowerCase().includes(status) ? " · " + status : ""}`;
+  }
+  if (t.tag === "agent-message") return `↩ Report from a subagent${t.attrs.from ? " · " + t.attrs.from.slice(0, 7) : ""}`;
+  return `✉ ${humanTag(t.tag)}`;
+}
+
+function statusPill(status) {
+  if (!status) return null;
+  const cls = /^(completed|success|succeeded|done|ok)$/i.test(status) ? "ok" : /^(failed|error|killed|timeout|cancelled)$/i.test(status) ? "bad" : "run";
+  return el("span", { class: "pill " + cls }, status);
+}
+
+// promptView renders a prompt: Markdown, or a card for a harness message.
+function promptView(prompt) {
+  const t = parseTagged(prompt);
+  if (!t) return el("div", { class: "prompt-box" }, markdown(prompt.trim()));
+  const summary = field(t, "summary");
+  const rest = t.fields.filter((f) => f.name !== "summary" && f.name !== "status");
+  let body = t.body, note = "";
+  // Subagent reports start with a fixed preamble from the harness; show it as a note.
+  const pre = body.match(/^\[[^\]]+\][\s\S]*?(The report follows:)\s*/);
+  if (pre) { note = pre[0].replace(/\s+/g, " ").trim(); body = body.slice(pre[0].length); }
+  return el("div", { class: "notice" },
+    el("div", { class: "notice-head" },
+      el("span", { class: "kind" }, humanTag(t.tag)),
+      statusPill(field(t, "status")),
+      t.attrs.from && el("span", { class: "from" }, `from ${t.attrs.from}`),
+      el("span", { class: "actions" }, copyButton(() => prompt.trim(), "Copy raw"))),
+    el("div", { class: "notice-body" },
+      summary && el("div", { class: "notice-summary" }, mdLine(summary)),
+      note && el("div", { class: "notice-note" }, note),
+      body && markdown(body),
+      rest.length > 0 && el("dl", { class: "fields" }, rest.map((f) => [el("dt", {}, f.name.replace(/-/g, " ")), el("dd", {}, f.value)]))));
+}
+
+// ---------- copy to clipboard (plain Markdown) ----------
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = el("textarea", { style: null });
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.className = "offscreen";
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+}
+
+function copyButton(getText, label = "Copy", title) {
+  const b = el("button", { class: "copy", type: "button", title: title || "Copy as Markdown" }, label);
+  b.addEventListener("click", async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation(); // inside <summary>: don't fold the diff
+    await copyText(getText());
+    b.classList.add("done");
+    b.lastChild.textContent = "Copied";
+    setTimeout(() => { b.classList.remove("done"); b.lastChild.textContent = label; }, 1400);
+  });
+  return b;
+}
+
+function decisionMarkdown(d) {
+  const out = [`- **${d.what}**` + (d.why ? ` — ${d.why}` : "")];
+  for (const a of d.alternatives || []) out.push(`  - rejected: ${a.option}${a.rejected_because ? ` (${a.rejected_because})` : ""}`);
+  const meta = [d.confidence && `confidence: ${d.confidence}`, d.reversible != null && `reversible: ${d.reversible ? "yes" : "no"}`,
+    (d.files || []).length && `files: ${d.files.map((f) => "`" + f + "`").join(", ")}`].filter(Boolean);
+  if (meta.length) out.push(`  - ${meta.join(" · ")}`);
+  if (d.revisit) out.push(`  - ⚠ revisit: ${d.revisit}`);
+  if (d.evidence) out.push(`  - inferred by ${(d.source || "").replace(/^model:/, "")} from: “${d.evidence}”`);
+  return out.join("\n");
+}
+
+// turnMarkdown is the whole snapshot as a Markdown document, for pasting into
+// a PR description, a ticket or a chat.
+function turnMarkdown(t, patch) {
+  const n = t.record || {}, e = t.snapshot;
+  const out = [`## ${title(n)}${n.agent ? " · " + n.agent : ""}`, ""];
+  const meta = [`checkpoint \`${short(e.hash)}\``, new Date(e.date).toLocaleString()];
+  if (n.session) meta.push(`session \`${short(n.session, 12)}\``);
+  if (n.git_after) meta.push(`git \`${n.git_after.branch || "detached"}${n.git_after.head ? "@" + short(n.git_after.head) : ""}\``);
+  out.push(meta.join(" · "), "");
+  if (n.prompt) out.push("### Prompt", "", n.prompt.trim(), "");
+  if ((n.decisions || []).length) out.push("### Decisions", "", ...n.decisions.map(decisionMarkdown), "");
+  if ((n.effects || []).length) out.push("### Reached outside the project", "", ...n.effects.map((f) => `- step ${f.step} · ${f.label}: \`${f.detail}\``), "");
+  if (n.summary) out.push("### Agent summary", "", n.summary.trim(), "");
+  if ((t.steps || []).length) out.push("### Steps", "", ...t.steps.map((s) => `${s.step}. ${s.tool}${s.detail ? " `" + s.detail + "`" : ""}${s.error ? " — failed: " + s.error : ""}`), "");
+  if ((e.files || []).length) out.push("### Files", "", ...e.files.map((f) => `- \`${f.path}\` ${f.binary ? "(binary)" : `+${f.added} −${f.deleted}`}`), "");
+  if (patch) out.push("### Diff", "", "```diff", patch.trimEnd(), "```", "");
+  return out.join("\n").trimEnd() + "\n";
 }
 
 async function api(path) {
@@ -61,7 +226,8 @@ function itemRow(it, extra) {
       el("span", { class: "n" }, title(n)),
       n.agent && el("span", {}, n.agent),
       el("span", { class: "time", title: fullFmt.format(new Date(it.date)) }, timeFmt.format(new Date(it.date)))),
-    n.kind === "turn" && el("div", { class: "prompt" + (prompt ? "" : " none") }, prompt || "no prompt captured"),
+    n.kind === "turn" && el("div", { class: "prompt" + (prompt ? "" : " none") },
+      promptTitle(n.prompt) ? el("span", { class: "sys" }, promptTitle(n.prompt)) : prompt ? mdLine(prompt) : "no prompt captured"),
     extra,
     el("div", { class: "badges" },
       logged > 0 && el("span", { class: "badge dec", title: "decisions the agent logged itself" }, `${logged} logged`),
@@ -139,16 +305,17 @@ function header(n, e) {
 
 function decisionCard(d) {
   const alts = (d.alternatives || []).map((a) =>
-    el("div", { class: "row" }, "rejected ", el("b", {}, a.option), a.rejected_because ? ` — ${a.rejected_because}` : ""));
+    el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(a.option)), a.rejected_because ? [" — ", ...mdLine(a.rejected_because)] : ""));
   const meta = [d.confidence && `confidence: ${d.confidence}`, d.reversible != null && `reversible: ${d.reversible ? "yes" : "no"}`,
     (d.files || []).length && `files: ${d.files.join(", ")}`].filter(Boolean);
   return el("div", { class: "decision" + (d.source ? " inferred" : "") },
-    el("div", { class: "what" }, d.what, d.source && el("span", { class: "tag" }, "inferred")),
-    d.why && el("div", { class: "row" }, "why ", el("b", {}, d.why)),
+    el("span", { class: "card-actions" }, copyButton(() => decisionMarkdown(d))),
+    el("div", { class: "what" }, mdLine(d.what), d.source && el("span", { class: "tag" }, "inferred")),
+    d.why && el("div", { class: "row" }, "why ", el("b", {}, mdLine(d.why))),
     alts,
     meta.length > 0 && el("div", { class: "row" }, meta.join(" · ")),
-    d.revisit && el("div", { class: "revisit" }, `⚠ revisit: ${d.revisit}`),
-    d.evidence && el("blockquote", { class: "evidence" }, `“${d.evidence}”`),
+    d.revisit && el("div", { class: "revisit" }, "⚠ revisit: ", mdLine(d.revisit)),
+    d.evidence && el("blockquote", { class: "evidence" }, "“", mdLine(d.evidence), "”"),
     d.source && el("div", { class: "src" }, `inferred by ${d.source.replace(/^model:/, "")} from what the agent wrote`));
 }
 
@@ -160,16 +327,20 @@ function filesList(files) {
 
 function diffView(patch) {
   const out = [];
-  let cur = null;
+  let cur = null, raw = null;
   for (const line of patch.split("\n")) {
     if (line.startsWith("diff --git ")) {
       const name = line.replace(/^diff --git a\/(.*) b\/.*$/, "$1");
       const pre = el("pre", {});
+      const lines = [line];
       cur = pre;
-      out.push(el("details", { class: "diff", open: out.length < 12 ? "" : false }, el("summary", {}, name), pre));
+      raw = lines;
+      out.push(el("details", { class: "diff", open: out.length < 12 ? "" : false },
+        el("summary", {}, el("span", {}, name), el("span", { class: "actions" }, copyButton(() => lines.join("\n").trimEnd() + "\n", "Copy patch", "Copy this file's diff as a patch (git apply)"))), pre));
       continue;
     }
     if (!cur) continue;
+    raw.push(line);
     let cls = "l";
     if (line.startsWith("@@")) cls += " hunk";
     else if (/^(index |--- |\+\+\+ |new file|deleted file|similarity|old mode|new mode|Binary)/.test(line)) cls += " meta";
@@ -188,42 +359,60 @@ async function showSnapshot(ref) {
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
   const t = data.turn, n = t.record || {}, e = t.snapshot;
   selected = e.hash; markSelected();
-  const parts = [header(n, e)];
-  const section = (name, hint) => parts.push(el("h2", {}, name, hint && el("span", { class: "hint" }, "  " + hint)));
+  const parts = [el("div", { class: "head-row" }, header(n, e),
+    el("span", { class: "actions" },
+      copyButton(() => e.hash, "Copy hash", "Copy the checkpoint hash"),
+      copyButton(() => turnMarkdown(t, data.patch), "Copy as Markdown", "Copy this whole snapshot as Markdown")))];
+  // Each section (heading + content) is one box, so hovering anywhere in it
+  // reveals its copy button.
+  let cur = null;
+  const section = (name, hint, copy, ...extra) => {
+    cur = el("section", { class: "sec" }, el("h2", {}, name, hint && el("span", { class: "hint" }, "  " + hint),
+      (copy || extra.length) && el("span", { class: "actions" }, extra, copy && copyButton(copy))));
+    parts.push(cur);
+  };
+  const add = (...nodes) => (cur ? cur.append(...nodes.flat()) : parts.push(...nodes.flat()));
 
   if (n.kind === "turn") {
-    section("Prompt");
-    parts.push(el("div", { class: "prompt-box" }, n.prompt ? n.prompt.trim() : el("span", { class: "muted" }, "no prompt captured")));
+    const tagged = n.prompt && parseTagged(n.prompt);
+    section(tagged ? "Message" : "Prompt", tagged ? "sent by the agent's tooling, not typed by a person" : "", n.prompt && !tagged ? () => n.prompt.trim() : null);
+    add(n.prompt ? promptView(n.prompt) : el("div", { class: "prompt-box" }, el("span", { class: "muted" }, "no prompt captured")));
     if ((n.decisions || []).length) {
-      section("Decisions", n.extracted ? `inferred ones were read from the agent's own words by ${n.extracted.replace(/^model:/, "")}` : "");
-      parts.push(...n.decisions.map(decisionCard));
+      section("Decisions", n.extracted ? `inferred ones were read from the agent's own words by ${n.extracted.replace(/^model:/, "")}` : "",
+        () => n.decisions.map(decisionMarkdown).join("\n"));
+      add(...n.decisions.map(decisionCard));
     }
     if ((n.effects || []).length) {
-      section("Reached outside the project", "restoring files can't undo these");
-      parts.push(...n.effects.map((f) => el("div", { class: "effect" }, `⚠ step ${f.step} · ${f.label}: `, el("code", {}, f.detail))));
+      section("Reached outside the project", "restoring files can't undo these",
+        () => n.effects.map((f) => `- step ${f.step} · ${f.label}: \`${f.detail}\``).join("\n"));
+      add(...n.effects.map((f) => el("div", { class: "effect" }, `⚠ step ${f.step} · ${f.label}: `, el("code", {}, f.detail))));
     }
-    if (n.summary) { section("Agent summary"); parts.push(el("div", { class: "summary" }, n.summary.trim())); }
+    if (n.summary) { section("Agent summary", "", () => n.summary.trim()); add(el("div", { class: "summary" }, markdown(n.summary.trim()))); }
     if ((t.steps || []).length) {
       section(`Steps (${t.steps.length})`);
-      parts.push(el("table", { class: "steps" }, t.steps.map((s) =>
+      add(el("table", { class: "steps" }, t.steps.map((s) =>
         el("tr", { class: s.error ? "err" : "" },
           el("td", { class: "n" }, s.step), el("td", { class: "tool" }, s.tool),
           el("td", { class: "d" }, s.detail || "", s.error ? ` — ${s.error}` : ""),
           el("td", { class: "snap" }, s.snapshot ? el("a", { href: `#/s/${s.snapshot}`, class: "mono" }, "@" + short(s.snapshot)) : "")))));
     }
   } else if (n.kind === "gap") {
-    parts.push(el("p", { class: "muted" }, "Changed between agent turns: by you, another tool, or an agent alog isn't tracking."));
+    add(el("p", { class: "muted" }, "Changed between agent turns: by you, another tool, or an agent alog isn't tracking."));
   } else if (n.kind === "baseline") {
-    parts.push(el("p", { class: "muted" }, "The project as it was when alog started tracking it.", n.fork_of ? ` Forked from ${n.fork_of}.` : ""));
+    add(el("p", { class: "muted" }, "The project as it was when alog started tracking it.", n.fork_of ? ` Forked from ${n.fork_of}.` : ""));
   } else if (n.kind === "rewind") {
-    parts.push(el("p", { class: "muted" }, "Files put back as they were at ", el("a", { href: `#/s/${n.target}`, class: "mono" }, short(n.target)), "."));
+    add(el("p", { class: "muted" }, "Files put back as they were at ", el("a", { href: `#/s/${n.target}`, class: "mono" }, short(n.target)), "."));
   } else if (n.kind === "step") {
-    parts.push(el("p", { class: "muted" }, `The files right after step ${n.step} (${n.tool}) of turn ${n.turn}. The diff is against the previous step.`));
+    add(el("p", { class: "muted" }, `The files right after step ${n.step} (${n.tool}) of turn ${n.turn}. The diff is against the previous step.`));
   }
 
   section(`Files (${(e.files || []).length})`);
-  parts.push((e.files || []).length ? filesList(e.files) : el("div", { class: "muted" }, "no file changes"));
-  if (data.patch) { section("Diff"); parts.push(...diffView(data.patch)); }
+  add((e.files || []).length ? filesList(e.files) : el("div", { class: "muted" }, "no file changes"));
+  if (data.patch) {
+    section("Diff", "", () => data.patch.trimEnd() + "\n",
+      el("a", { class: "copy dl", href: `/api/patch/${e.hash}`, download: `alog-${short(e.hash)}.patch`, title: "Download as a .patch file (git apply)" }, "Download .patch"));
+    add(...diffView(data.patch));
+  }
   detail.replaceChildren(...parts);
   detail.scrollTop = 0;
 }
@@ -247,7 +436,7 @@ async function showWhy(spec) {
           : el("div", {}, el("a", { href: `#/s/${o.snapshot.hash}` }, `${ICON[n.kind] || ""} ${title(n)}`),
               el("span", { class: "muted" }, ` · ${fullFmt.format(new Date(o.snapshot.date))}${n.agent ? " · " + n.agent : ""}`)),
         el("div", { class: "lines" }, lines.slice(0, 12).map((l) => el("div", {}, el("span", { class: "ln" }, l.line), l.text))),
-        n.kind === "turn" && el("div", {}, el("b", {}, "❯ "), firstLine(n.prompt) || "no prompt captured"),
+        n.kind === "turn" && el("div", {}, el("b", {}, "❯ "), promptTitle(n.prompt) || (firstLine(n.prompt) ? mdLine(firstLine(n.prompt)) : "no prompt captured")),
         n.kind === "turn" && relevant(n.decisions || [], data.path).map(decisionCard),
         n.kind === "gap" && el("div", { class: "muted" }, "Written between agent turns: by a person or an untracked tool."),
         n.kind === "baseline" && el("div", { class: "muted" }, "Already there when alog started. Try git blame for older history.")));
@@ -329,6 +518,20 @@ document.addEventListener("keydown", (ev) => {
   if (next) location.hash = next.getAttribute("href");
 });
 window.addEventListener("hashchange", route);
+
+// Theme switch: auto → light → dark.
+const THEMES = { auto: ["◐", "auto (follows your system)"], light: ["☀", "light"], dark: ["☾", "dark"] };
+function showTheme() {
+  const c = window.alogTheme ? window.alogTheme.get() : "auto";
+  $("theme").textContent = THEMES[c][0];
+  $("theme").title = `Theme: ${THEMES[c][1]}. Click to change.`;
+}
+$("theme").addEventListener("click", () => {
+  const order = ["auto", "light", "dark"];
+  window.alogTheme.set(order[(order.indexOf(window.alogTheme.get()) + 1) % order.length]);
+  showTheme();
+});
+showTheme();
 
 (async () => {
   try { await loadLog(); $("live").classList.add("on"); }

@@ -258,12 +258,21 @@ func (b BlameLine) Uncommitted() bool { return strings.Trim(b.Hash, "0") == "" }
 // Blame attributes lines start..end (1-based, inclusive) of path, as it is on
 // disk now, to snapshot commits. start <= 0 means the whole file.
 func (r Repo) Blame(path string, start, end int) ([]BlameLine, error) {
+	return r.BlameContents(path, start, end, nil)
+}
+
+// BlameContents is Blame with the file's text taken from contents instead of
+// the disk (for an editor's unsaved buffer). nil means the file on disk.
+func (r Repo) BlameContents(path string, start, end int, contents io.Reader) ([]BlameLine, error) {
 	args := []string{"blame", "--line-porcelain"}
 	if start > 0 {
 		args = append(args, "-L", fmt.Sprintf("%d,%d", start, end))
 	}
+	if contents != nil {
+		args = append(args, "--contents", "-")
+	}
 	args = append(args, "--", path)
-	out, _, err := r.run(nil, args...)
+	out, _, err := r.run(contents, args...)
 	if err != nil {
 		return nil, err
 	}
