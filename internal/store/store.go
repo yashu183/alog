@@ -1,0 +1,168 @@
+// Package store manages the .alog directory: event log, session state and locking.
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	"alog/internal/event"
+	"alog/internal/record"
+)
+
+// DirName is the per-project alog directory.
+const DirName = ".alog"
+
+// ErrNotInitialized means no .alog directory was found.
+var ErrNotInitialized = errors.New("alog is not initialised here (run `alog init`)")
+
+// Store is the .alog directory of one project.
+type Store struct {
+	Root string // project root (the shadow repo's work tree)
+}
+
+func (s Store) Dir() string         { return filepath.Join(s.Root, DirName) }
+func (s Store) RepoDir() string     { return filepath.Join(s.Dir(), "repo") }
+func (s Store) EventsDir() string   { return filepath.Join(s.Dir(), "events") }
+func (s Store) SessionsDir() string { return filepath.Join(s.Dir(), "sessions") }
+
+// Create makes the .alog directory structure under root.
+func Create(root string) (Store, error) {
+	s := Store{Root: root}
+	for _, d := range []string{s.Dir(), s.EventsDir(), s.SessionsDir()} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+// Find walks up from start looking for an initialised .alog directory.
+func Find(start string) (Store, error) {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return Store{}, err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, DirName, "repo", "HEAD")); err == nil {
+			return Store{Root: dir}, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return Store{}, ErrNotInitialized
+		}
+		dir = parent
+	}
+}
+
+// SessionState is what alog remembers about a session between hook calls.
+type SessionState struct {
+	Session    string      `json:"session"`
+	Agent      string      `json:"agent"`
+	Turn       int         `json:"turn"` // number of the current (or last) turn
+	Open       bool        `json:"open"` // a turn is in progress
+	Step       int         `json:"step"` // tool calls so far in the current turn
+	Current    record.Note `json:"current"`
+	LastCommit string      `json:"last_commit,omitempty"` // commit of the last finished turn
+	Last       record.Note `json:"last"`                  // note of the last finished turn
+}
+
+func safeName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('_')
+		}
+	}
+	out := b.String()
+	if out == "" || out == "." || out == ".." {
+		out = "_"
+	}
+	return out
+}
+
+func (s Store) sessionPath(id string) string {
+	return filepath.Join(s.SessionsDir(), safeName(id)+".json")
+}
+
+// LoadSession returns the saved state, or a fresh one for a new session.
+func (s Store) LoadSession(id string) (*SessionState, error) {
+	data, err := os.ReadFile(s.sessionPath(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return &SessionState{Session: id}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var st SessionState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return nil, fmt.Errorf("reading session %s: %w", id, err)
+	}
+	return &st, nil
+}
+
+// SaveSession writes session state atomically.
+func (s Store) SaveSession(st *SessionState) error {
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	p := s.sessionPath(st.Session)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// AppendEvent appends one event to the session's JSONL log.
+func (s Store) AppendEvent(ev event.Event) error {
+	line, err := json.Marshal(ev) // RawMessage payloads are compacted, so one line per event
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(s.EventsDir(), safeName(ev.Session)+".jsonl")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(line, '\n'))
+	return err
+}
+
+// LogError appends an error to .alog/errors.log. Hooks report problems here
+// instead of failing the agent.
+func (s Store) LogError(err error) {
+	f, ferr := os.OpenFile(filepath.Join(s.Dir(), "errors.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if ferr != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), strings.ReplaceAll(err.Error(), "\n", " | "))
+}
+
+// Lock takes an exclusive lock on the store. All writers share one shadow repo,
+// so concurrent hook calls (even from different sessions) are serialised.
+func (s Store) Lock() (unlock func(), err error) {
+	f, err := os.OpenFile(filepath.Join(s.Dir(), "lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, nil
+}

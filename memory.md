@@ -1,0 +1,105 @@
+# memory.md: project log for alog
+
+A running record of what we decided, why, what's built, and what's next.
+Newest entries go at the bottom of each section. Full technical design: [DESIGN.md](DESIGN.md).
+
+---
+
+## What we're building
+
+**alog: git-style version history for everything a coding agent does.**
+
+The starting idea: *"keep track of decisions that agents make while working on a session; maintain
+checkpoints, basically git versioning for all the agent things it does."*
+
+For every agent turn, alog records:
+- **the code snapshot**: exactly what the project looked like after the turn
+- **the prompt** that led the agent to make the change (shown like a commit message)
+- **the decisions**: what the agent chose, why, what it rejected, what to revisit later
+
+---
+
+## Decisions
+
+### 2026-11-25: Initial brainstorm
+
+| # | Question | Decision | Why |
+|---|---|---|---|
+| 1 | Which agents? | **Any agent**, not just Claude Code | Must work with Cursor, Codex, Gemini, Aider, custom agents. The core knows nothing agent-specific; small adapters translate each agent's hooks or transcripts into one common event format. |
+| 2 | What matters more, code or reasoning? | **Both equally.** Show the prompt that caused each change, like git history | Code without reasoning can't explain itself, and reasoning without code can't be checked. |
+| 3 | How often to snapshot? | **Once per turn now; per tool call very soon** | Per turn is cleaner to read. The data model records `step` (tool-call number) from day one, so switching to per-tool is a setting change, not a migration. |
+| 4 | Local or shared? | **Local for now** | Everything lives in `.alog/` in the project. Scaling and sharing come later. |
+| 5 | Language? | **Go** (Claude's pick; you delegated it) | Starts in milliseconds (it runs on every hook call, soon on every tool call), installs as one file with no runtime, handles git, JSON, files and SQLite well, and cross-compiles easily. Rust was the runner-up; Go gets to a first version faster. |
+
+### 2026-11-25: Design decisions made while building step 1
+
+- **Snapshots live in a separate hidden git repo** (`.alog/repo`, a bare repo using the project folder as its work tree). It never touches the project's own `.git`, and you get diff, log, blame and branches for free.
+- **Snapshot at turn start and turn end.** Changes made between turns are recorded as an *"outside agent turns"* (gap) commit, so the agent is never blamed for a human's edits.
+- **Every turn gets a commit, even with no file changes.** Question-only turns ("what does this do?") still appear in history.
+- **The commit message is the prompt.** The subject is the prompt's first line; the body has the full prompt, decisions, tool counts and `Alog-*` trailers, so plain `git log` on the hidden repo is readable without alog.
+- **The full structured turn record is stored as a git note** (`refs/notes/alog`, JSON). `alog log` reads notes, not commit text.
+- **Decisions can arrive after a turn ends.** They're added to that turn's note. This is what the planned automatic decision extraction needs, since it runs after the turn.
+- **Hooks never break the agent.** `alog event` always exits 0 (unless `--strict`); errors go to `.alog/errors.log`. In folders without `.alog`, events are silently ignored, so a hook installed globally is safe.
+- **The hidden repo is protected from the user's git config**: inherited `GIT_*` env vars removed, commit signing off, the user's hooks disabled, `--cleanup=verbatim` (so prompt lines starting with `#` aren't dropped), and the commit identity is set on every call.
+- **One file lock per project** serialises all writers, since every session shares one hidden repo.
+- **Raw events are the source of truth** (`.alog/events/<session>.jsonl`, append-only). Anything else (indexes, views) can be rebuilt from them.
+- **Decisions are captured three ways**, in order of preference: (1) the agent calls a `log_decision` MCP tool, (2) a small model extracts them at turn end (provider is configurable, optional), (3) with no model, the agent's final message is kept as the summary.
+- **Standard library only** (no third-party Go dependencies) for now.
+
+---
+
+## Why snapshots? (the purpose, in short)
+
+A snapshot is the exact state of the code at a moment in time. alog needs them because:
+1. **They show what a turn actually changed.** Diff turn-start against turn-end and you get the agent's real changes, including ones made by shell commands (`sed`, codegen, `npm install`) that no tool-call log would show.
+2. **They make attribution honest.** Comparing snapshots separates the agent's edits from yours.
+3. **They link reasoning to code.** A decision is attached to a specific commit, so `alog why file:line` can go from a line, to the turn that wrote it, to the prompt and decision.
+4. **They make undo and branching possible.** `rewind` / `fork` need a real saved state to go back to.
+5. **They work with any agent.** alog doesn't need to understand every agent's tools; it just looks at the files.
+
+### Why not just use the project's own git? (asked 2026-11-25)
+
+Snapshots *are* git commits, just in alog's hidden repo instead of yours:
+- **Agents work between your commits.** You might commit once after 5 turns. If turn 3 broke something, your git can't show or restore the state after turn 2.
+- **Committing into your repo would interfere with your work**: your branch, what you've staged, your pre-commit hooks, your PRs.
+- **Not every folder is in git.**
+- **Your git doesn't know who did what.** Every commit is yours, even if it mixes your edits with the agent's.
+
+→ **Your git = releases you curate. alog's git = an automatic record of every turn.**
+
+**Decision:** link the two. Each turn records the project's branch and `HEAD` commit, so alog can say "turn 7 happened on `feature/x` at `a1b2c3d`", and later which turns ended up in which real commit. Planned for step 2.
+**Considered for later:** storing alog commits inside the project repo under `refs/alog/*` (shared storage, hidden from branches and normal pushes). Deferred: more complex, and it doesn't work for folders without git.
+
+---
+
+## Progress
+
+### 2026-11-25: Step 1 (core) ✅ done and verified
+- Wrote `DESIGN.md` and `README.md`.
+- Installed Go 1.27.4 with Homebrew (it wasn't on the machine).
+- Built: `alog init`, `alog event`, `alog log`, `alog version`.
+- Packages: `cmd/alog`, `internal/{event, record, shadow, store, engine, view}`.
+- **Verification:** `go vet` clean, `gofmt` clean, 7 tests passing (turn lifecycle, gap attribution, turns with no changes, late decisions, an unfinished turn closed by a new prompt, `.gitignore` respected and `.alog/` excluded, invalid events rejected). An end-to-end demo with two agents (claude-code, cursor) produced the expected history.
+- **Bug found in the demo and fixed:** alog's own `.alog/` addition to `.gitignore` showed up as a gap commit. It now runs before the baseline snapshot.
+
+---
+
+## Known limits / open issues
+- Two agents editing the same folder at once can't be told apart with per-turn snapshots. Per-tool snapshots will fix this.
+- Irreversible side effects (`git push`, deploys, DB writes) are only recorded, not yet flagged.
+- Secrets in prompts or tool output aren't hidden yet (planned for step 4).
+- File locking is Unix only; Windows is a TODO.
+- Nested git repos inside a project are stored as gitlinks, not their contents.
+- Go module path is a placeholder `alog`; rename it when publishing.
+- This folder isn't a git repo yet; nothing has been committed.
+
+---
+
+## Next steps (roadmap)
+1. ✅ Core: event format, hidden repo, per-turn commits, notes, `init` / `event` / `log`
+2. ⏭ Claude Code adapter (`alog hook claude-code` plus a settings snippet), record the project's git branch and `HEAD` on each turn, then use alog on this repo itself
+3. `alog show <turn>`, `alog why <file>:<line>`
+4. Decision extraction (model plus a no-model fallback), hiding secrets
+5. `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
+6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
+7. SQLite index and search, web timeline view

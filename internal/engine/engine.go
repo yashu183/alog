@@ -1,0 +1,262 @@
+// Package engine turns agent events into snapshots in the shadow repo.
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"alog/internal/event"
+	"alog/internal/record"
+	"alog/internal/shadow"
+	"alog/internal/store"
+)
+
+// Engine processes events for one project.
+type Engine struct {
+	Store store.Store
+	Repo  shadow.Repo
+	Now   func() time.Time
+}
+
+var (
+	alogAuthor = shadow.Author{Name: "alog", Email: "alog@alog.local"}
+	gapAuthor  = shadow.Author{Name: "unattributed", Email: "unattributed@alog.local"}
+)
+
+const gapMessage = `Changes made outside agent turns
+
+Files changed between agent turns: by a person, another tool, or an agent
+alog is not tracking.
+
+Alog-Kind: gap
+`
+
+// Init sets up alog in root and records a baseline snapshot. Safe to run twice.
+func Init(root string) (*Engine, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Create(abs)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := shadow.Init(st.RepoDir(), abs, []string{"/" + store.DirName + "/"})
+	if err != nil {
+		return nil, err
+	}
+	// Before the baseline, so alog's own .gitignore edit isn't reported as a gap later.
+	if err := ensureGitignore(abs); err != nil {
+		return nil, err
+	}
+	e := &Engine{Store: st, Repo: repo, Now: time.Now}
+	if !repo.HasHead() {
+		msg := "alog baseline\n\nSnapshot of the project when alog was initialised.\n\nAlog-Kind: baseline\n"
+		note := record.Note{Kind: record.Baseline, EndedAt: e.Now().UTC()}
+		if _, err := e.commit(msg, alogAuthor, true, note); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
+}
+
+// Open finds the alog project containing start.
+func Open(start string) (*Engine, error) {
+	st, err := store.Find(start)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{
+		Store: st,
+		Repo:  shadow.Repo{GitDir: st.RepoDir(), WorkTree: st.Root},
+		Now:   time.Now,
+	}, nil
+}
+
+// Handle processes one event: updates session state, appends the event to the
+// log and snapshots the work tree at turn boundaries. The event is always
+// recorded, even when a snapshot fails.
+func (e *Engine) Handle(ev event.Event) error {
+	if err := ev.Normalize(e.Now()); err != nil {
+		return err
+	}
+	unlock, err := e.Store.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	s, err := e.Store.LoadSession(ev.Session)
+	if err != nil {
+		return err
+	}
+	if s.Agent == "" {
+		s.Agent = ev.Agent
+	}
+
+	var snapErr error
+	switch ev.Kind {
+	case event.Prompt, event.TurnStart:
+		if s.Open { // the previous turn never got a turn_end
+			snapErr = errors.Join(snapErr, e.endTurn(s, "", ev.TS))
+		}
+		var p event.PromptPayload
+		_ = json.Unmarshal(ev.Payload, &p)
+		snapErr = errors.Join(snapErr, e.startTurn(s, p.Text, ev.TS))
+
+	case event.ToolCall:
+		if !s.Open {
+			snapErr = e.startTurn(s, "", ev.TS)
+		}
+		var t event.ToolPayload
+		_ = json.Unmarshal(ev.Payload, &t)
+		if t.Name == "" {
+			t.Name = "unknown"
+		}
+		if s.Current.Tools == nil {
+			s.Current.Tools = map[string]int{}
+		}
+		s.Current.Tools[t.Name]++
+		s.Step++
+		if ev.Step == 0 {
+			ev.Step = s.Step
+		}
+
+	case event.ToolResult:
+		if ev.Step == 0 {
+			ev.Step = s.Step
+		}
+
+	case event.Decision:
+		var d event.DecisionPayload
+		if err := json.Unmarshal(ev.Payload, &d); err != nil || strings.TrimSpace(d.What) == "" {
+			return errors.New("decision event needs a payload with \"what\"")
+		}
+		if s.Open {
+			s.Current.Decisions = append(s.Current.Decisions, d)
+		} else if s.LastCommit != "" {
+			// Decisions extracted after the turn ended: add them to that turn's note.
+			s.Last.Decisions = append(s.Last.Decisions, d)
+			snapErr = e.setNote(s.LastCommit, s.Last)
+		}
+
+	case event.TurnEnd:
+		if s.Open {
+			var p event.TurnEndPayload
+			_ = json.Unmarshal(ev.Payload, &p)
+			snapErr = e.endTurn(s, p.Summary, ev.TS)
+		}
+	}
+
+	if ev.Turn == 0 {
+		ev.Turn = s.Turn
+	}
+	if err := e.Store.AppendEvent(ev); err != nil {
+		return errors.Join(err, snapErr)
+	}
+	if err := e.Store.SaveSession(s); err != nil {
+		return errors.Join(err, snapErr)
+	}
+	return snapErr
+}
+
+// LogError records an error in .alog/errors.log.
+func (e *Engine) LogError(err error) { e.Store.LogError(err) }
+
+// startTurn records anything changed since the last snapshot as a gap commit,
+// then opens a new turn.
+func (e *Engine) startTurn(s *store.SessionState, prompt string, ts time.Time) error {
+	_, err := e.commit(gapMessage, gapAuthor, false, record.Note{Kind: record.Gap, EndedAt: ts})
+	s.Turn++
+	s.Open = true
+	s.Step = 0
+	s.Current = record.Note{
+		Kind:      record.Turn,
+		Agent:     s.Agent,
+		Session:   s.Session,
+		Turn:      s.Turn,
+		Prompt:    prompt,
+		StartedAt: ts,
+	}
+	return err
+}
+
+// endTurn snapshots the work tree as the agent's turn. A turn is committed even
+// when no files changed, so question-only turns still show up in history.
+func (e *Engine) endTurn(s *store.SessionState, summary string, ts time.Time) error {
+	n := s.Current
+	n.Summary = summary
+	n.EndedAt = ts
+	hash, err := e.commit(turnMessage(n), agentAuthor(s.Agent), true, n)
+	s.Open = false
+	s.LastCommit = hash
+	s.Last = n
+	s.Current = record.Note{}
+	return err
+}
+
+func (e *Engine) commit(msg string, a shadow.Author, allowEmpty bool, n record.Note) (string, error) {
+	hash, _, err := e.Repo.Snapshot(msg, a, allowEmpty)
+	if err != nil || hash == "" {
+		return hash, err
+	}
+	return hash, e.setNote(hash, n)
+}
+
+func (e *Engine) setNote(hash string, n record.Note) error {
+	data, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	return e.Repo.SetNote(hash, data)
+}
+
+func agentAuthor(agent string) shadow.Author {
+	name := oneLine(agent)
+	if name == "" {
+		name = "agent"
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('-')
+		}
+	}
+	return shadow.Author{Name: name, Email: b.String() + "@alog.local"}
+}
+
+// ensureGitignore keeps .alog/ out of the project's own git repo.
+func ensureGitignore(root string) error {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return nil // not a git project
+	}
+	p := filepath.Join(root, ".gitignore")
+	data, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case ".alog", ".alog/", "/.alog", "/.alog/":
+			return nil
+		}
+	}
+	prefix := ""
+	if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
+		prefix = "\n"
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "%s.alog/\n", prefix)
+	return err
+}

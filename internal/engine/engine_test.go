@@ -1,0 +1,256 @@
+package engine_test
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"alog/internal/engine"
+	"alog/internal/event"
+	"alog/internal/record"
+	"alog/internal/shadow"
+	"alog/internal/store"
+)
+
+func requireGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+}
+
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type harness struct {
+	t   *testing.T
+	dir string
+	eng *engine.Engine
+}
+
+func newHarness(t *testing.T) *harness {
+	requireGit(t)
+	dir := t.TempDir()
+	writeFile(t, dir, "main.go", "package main\n")
+	eng, err := engine.Init(dir)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	clock := time.Date(2026, 11, 25, 14, 0, 0, 0, time.UTC)
+	eng.Now = func() time.Time { clock = clock.Add(time.Minute); return clock }
+	return &harness{t: t, dir: dir, eng: eng}
+}
+
+func (h *harness) send(kind event.Kind, payload any) {
+	h.t.Helper()
+	var raw json.RawMessage
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		raw = b
+	}
+	ev := event.Event{Agent: "test-agent", Session: "s1", Kind: kind, Payload: raw}
+	if err := h.eng.Handle(ev); err != nil {
+		h.t.Fatalf("Handle(%s): %v", kind, err)
+	}
+}
+
+func (h *harness) log() ([]shadow.Entry, []record.Note) {
+	h.t.Helper()
+	entries, err := h.eng.Repo.Log(0)
+	if err != nil {
+		h.t.Fatalf("Log: %v", err)
+	}
+	notes := make([]record.Note, len(entries))
+	for i, e := range entries {
+		if err := json.Unmarshal([]byte(e.Note), &notes[i]); err != nil {
+			h.t.Fatalf("entry %d note %q: %v", i, e.Note, err)
+		}
+	}
+	return entries, notes
+}
+
+func hasFile(files []shadow.FileStat, path string) bool {
+	for _, f := range files {
+		if f.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTurnLifecycle(t *testing.T) {
+	h := newHarness(t)
+
+	// An edit made before the agent's turn should be recorded as a gap, not blamed on the agent.
+	writeFile(t, h.dir, "notes.txt", "todo\n")
+
+	h.send(event.Prompt, event.PromptPayload{Text: "add a greeting\n# keep it short"})
+	writeFile(t, h.dir, "main.go", "package main\n\nfunc greet() string { return \"hi\" }\n")
+	h.send(event.ToolCall, event.ToolPayload{Name: "Edit"})
+	h.send(event.ToolResult, event.ToolPayload{Name: "Edit"})
+	h.send(event.Decision, event.DecisionPayload{What: "Put greet in main.go", Why: "project is a single file"})
+	h.send(event.TurnEnd, event.TurnEndPayload{Summary: "Added greet()."})
+
+	entries, notes := h.log()
+	if len(entries) != 3 {
+		t.Fatalf("want 3 commits (turn, gap, baseline), got %d", len(entries))
+	}
+	if notes[0].Kind != record.Turn || notes[1].Kind != record.Gap || notes[2].Kind != record.Baseline {
+		t.Fatalf("kinds = %s, %s, %s", notes[0].Kind, notes[1].Kind, notes[2].Kind)
+	}
+
+	turn := notes[0]
+	if turn.Turn != 1 || turn.Agent != "test-agent" || turn.Session != "s1" {
+		t.Errorf("turn identity = %+v", turn)
+	}
+	if turn.Prompt != "add a greeting\n# keep it short" {
+		t.Errorf("prompt = %q", turn.Prompt)
+	}
+	if turn.Tools["Edit"] != 1 {
+		t.Errorf("tools = %v", turn.Tools)
+	}
+	if len(turn.Decisions) != 1 || turn.Decisions[0].What != "Put greet in main.go" {
+		t.Errorf("decisions = %+v", turn.Decisions)
+	}
+	if !hasFile(entries[0].Files, "main.go") || hasFile(entries[0].Files, "notes.txt") {
+		t.Errorf("turn files = %+v", entries[0].Files)
+	}
+	if !hasFile(entries[1].Files, "notes.txt") {
+		t.Errorf("gap files = %+v", entries[1].Files)
+	}
+
+	// The commit message itself should read well in plain git log, including "#" lines.
+	out, err := exec.Command("git", "--git-dir="+h.eng.Repo.GitDir, "log", "-1", "--format=%B").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := string(out)
+	for _, want := range []string{"add a greeting\n", "  # keep it short", "- Put greet in main.go", "Tools: Edit×1", "Alog-Turn: 1"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("commit message missing %q:\n%s", want, msg)
+		}
+	}
+
+	// Every event lands in the session log, numbered by turn.
+	f, err := os.Open(filepath.Join(h.eng.Store.EventsDir(), "s1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var lines int
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var ev event.Event
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			t.Fatalf("bad event line %q: %v", sc.Text(), err)
+		}
+		if ev.Turn != 1 || ev.ID == "" || ev.TS.IsZero() {
+			t.Errorf("event not normalised: %+v", ev)
+		}
+		lines++
+	}
+	if lines != 5 {
+		t.Errorf("want 5 events logged, got %d", lines)
+	}
+}
+
+func TestTurnWithoutChangesIsStillRecorded(t *testing.T) {
+	h := newHarness(t)
+	h.send(event.Prompt, event.PromptPayload{Text: "what does main.go do?"})
+	h.send(event.TurnEnd, event.TurnEndPayload{Summary: "It is an empty package."})
+
+	entries, notes := h.log()
+	if len(entries) != 2 || notes[0].Kind != record.Turn {
+		t.Fatalf("want turn + baseline, got %d entries", len(entries))
+	}
+	if len(entries[0].Files) != 0 || notes[0].Summary != "It is an empty package." {
+		t.Errorf("turn = %+v files=%v", notes[0], entries[0].Files)
+	}
+}
+
+func TestDecisionAfterTurnEndAmendsLastTurn(t *testing.T) {
+	h := newHarness(t)
+	h.send(event.Prompt, event.PromptPayload{Text: "rename main"})
+	writeFile(t, h.dir, "main.go", "package app\n")
+	h.send(event.TurnEnd, nil)
+	h.send(event.Decision, event.DecisionPayload{What: "Renamed package to app", Revisit: "if a binary is needed"})
+
+	_, notes := h.log()
+	if len(notes[0].Decisions) != 1 || notes[0].Decisions[0].Revisit != "if a binary is needed" {
+		t.Errorf("late decision not attached: %+v", notes[0].Decisions)
+	}
+}
+
+func TestNewPromptClosesUnfinishedTurn(t *testing.T) {
+	h := newHarness(t)
+	h.send(event.Prompt, event.PromptPayload{Text: "first"})
+	writeFile(t, h.dir, "a.txt", "a\n")
+	h.send(event.Prompt, event.PromptPayload{Text: "second"})
+	writeFile(t, h.dir, "b.txt", "b\n")
+	h.send(event.TurnEnd, nil)
+
+	entries, notes := h.log()
+	if len(entries) != 3 {
+		t.Fatalf("want 2 turns + baseline, got %d", len(entries))
+	}
+	if notes[0].Turn != 2 || !hasFile(entries[0].Files, "b.txt") {
+		t.Errorf("turn 2 = %+v %v", notes[0], entries[0].Files)
+	}
+	if notes[1].Turn != 1 || !hasFile(entries[1].Files, "a.txt") {
+		t.Errorf("turn 1 = %+v %v", notes[1], entries[1].Files)
+	}
+}
+
+func TestShadowRepoIgnoresAlogDirAndRespectsGitignore(t *testing.T) {
+	h := newHarness(t)
+	writeFile(t, h.dir, ".gitignore", "build/\n")
+	writeFile(t, h.dir, "build/out.bin", "x")
+	h.send(event.Prompt, event.PromptPayload{Text: "build it"})
+	h.send(event.TurnEnd, nil)
+
+	entries, _ := h.log()
+	for _, e := range entries {
+		for _, f := range e.Files {
+			if strings.HasPrefix(f.Path, ".alog/") || strings.HasPrefix(f.Path, "build/") {
+				t.Errorf("shadow repo tracked %s", f.Path)
+			}
+		}
+	}
+}
+
+func TestOpenOutsideProject(t *testing.T) {
+	_, err := engine.Open(t.TempDir())
+	if !errors.Is(err, store.ErrNotInitialized) {
+		t.Fatalf("want ErrNotInitialized, got %v", err)
+	}
+}
+
+func TestInvalidEventsRejected(t *testing.T) {
+	h := newHarness(t)
+	if err := h.eng.Handle(event.Event{Session: "s1", Kind: event.Prompt}); err == nil {
+		t.Error("event without agent accepted")
+	}
+	if err := h.eng.Handle(event.Event{Agent: "a", Session: "s1", Kind: "bogus"}); err == nil {
+		t.Error("unknown kind accepted")
+	}
+	if err := h.eng.Handle(event.Event{Agent: "a", Session: "s1", Kind: event.Decision}); err == nil {
+		t.Error("decision without payload accepted")
+	}
+}
