@@ -80,18 +80,37 @@ func Gather(st store.Store, repo shadow.Repo, e shadow.Entry, n record.Note) (In
 	return in, nil
 }
 
-// agentText reads the agent's own words for the turn from its transcript,
-// when the agent's adapter knows how. Otherwise it is empty.
+// agentText is the agent's own words for the turn: from its transcript when
+// its adapter can read one, otherwise from agent_message events.
 func agentText(st store.Store, n record.Note) string {
-	switch n.Agent {
-	case claudecode.AgentName:
+	if n.Agent == claudecode.AgentName {
 		path := transcriptPath(st, n.Session)
-		if path == "" || n.StartedAt.IsZero() || n.EndedAt.IsZero() {
-			return ""
+		if path != "" && !n.StartedAt.IsZero() && !n.EndedAt.IsZero() {
+			if text := claudecode.TurnText(path, n.StartedAt, n.EndedAt); text != "" {
+				return text
+			}
 		}
-		return claudecode.TurnText(path, n.StartedAt, n.EndedAt)
 	}
-	return ""
+	return messageText(st, n.Session, n.Turn)
+}
+
+// messageText joins a turn's agent_message events, reasoning included.
+func messageText(st store.Store, session string, turn int) string {
+	events, err := st.ReadEvents(session)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, ev := range events {
+		if ev.Kind != event.AgentMessage || ev.Turn != turn {
+			continue
+		}
+		var p event.AgentMessagePayload
+		if json.Unmarshal(ev.Payload, &p) == nil && strings.TrimSpace(p.Text) != "" {
+			parts = append(parts, strings.TrimSpace(p.Text))
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // transcriptPath finds the latest transcript path a session's events mention.

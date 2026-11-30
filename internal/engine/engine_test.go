@@ -384,3 +384,53 @@ func TestOnTurnEndAndSetExtracted(t *testing.T) {
 		t.Error("extracting into a non-turn snapshot should fail")
 	}
 }
+
+func TestAgentMessageBecomesSummary(t *testing.T) {
+	h := newHarness(t)
+	h.send(event.Prompt, event.PromptPayload{Text: "x"})
+	h.send(event.AgentMessage, event.AgentMessagePayload{Text: "thinking about it", Thinking: true})
+	h.send(event.AgentMessage, event.AgentMessagePayload{Text: "first reply"})
+	h.send(event.AgentMessage, event.AgentMessagePayload{Text: "final reply"})
+	h.send(event.TurnEnd, nil)
+	_, notes := h.log()
+	if notes[0].Summary != "final reply" {
+		t.Errorf("summary = %q", notes[0].Summary)
+	}
+}
+
+func TestSkipIfUnchanged(t *testing.T) {
+	h := newHarness(t)
+	skip := event.TurnEndPayload{SkipIfUnchanged: true}
+
+	h.send(event.TurnStart, nil)
+	h.send(event.TurnEnd, skip) // nothing happened: no turn
+	h.send(event.TurnStart, nil)
+	writeFile(t, h.dir, "main.go", "package main // edited\n")
+	h.send(event.TurnEnd, skip) // a change: recorded as turn 1
+	h.send(event.TurnStart, nil)
+	h.send(event.Decision, event.DecisionPayload{What: "keep it"})
+	h.send(event.TurnEnd, skip) // a decision but no change: still recorded
+
+	_, notes := h.log()
+	if len(notes) != 3 || notes[1].Turn != 1 || notes[0].Turn != 2 || notes[0].Decisions[0].What != "keep it" {
+		t.Errorf("notes = %+v", notes)
+	}
+	s, _ := h.eng.Store.LoadSession("s1")
+	if s.Open || s.Turn != 2 || s.UpdatedAt.IsZero() {
+		t.Errorf("session = %+v", s)
+	}
+}
+
+func TestSessionsMostRecentFirst(t *testing.T) {
+	h := newHarness(t)
+	for _, id := range []string{"a", "b", "c"} {
+		ev := event.Event{Agent: "x", Session: id, Kind: event.Prompt}
+		if err := h.eng.Handle(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ss, err := h.eng.Store.Sessions()
+	if err != nil || len(ss) != 3 || ss[0].Session != "c" || ss[2].Session != "a" {
+		t.Errorf("sessions = %+v %v", ss, err)
+	}
+}

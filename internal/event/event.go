@@ -24,11 +24,15 @@ const (
 	ToolResult   Kind = "tool_result"
 	Decision     Kind = "decision"
 	TurnEnd      Kind = "turn_end"
+	// AgentMessage is text the agent wrote during a turn: its reply, or its
+	// reasoning when Thinking is set. Extraction reads it when the agent has no
+	// transcript alog can read.
+	AgentMessage Kind = "agent_message"
 )
 
 var validKinds = map[Kind]bool{
 	SessionStart: true, Prompt: true, TurnStart: true,
-	ToolCall: true, ToolResult: true, Decision: true, TurnEnd: true,
+	ToolCall: true, ToolResult: true, Decision: true, TurnEnd: true, AgentMessage: true,
 }
 
 // Event is one thing that happened in an agent session.
@@ -61,8 +65,17 @@ type ToolPayload struct {
 
 // TurnEndPayload is the payload of turn_end events.
 type TurnEndPayload struct {
-	Summary    string `json:"summary,omitempty"`
+	Summary    string `json:"summary,omitempty"`    // empty keeps the last agent_message reply
 	Transcript string `json:"transcript,omitempty"` // agent's own transcript file, read by decision extraction
+	// SkipIfUnchanged drops the turn instead of recording it when no file
+	// changed and nothing was decided. Used where turns are guessed (alog run).
+	SkipIfUnchanged bool `json:"skip_if_unchanged,omitempty"`
+}
+
+// AgentMessagePayload is the payload of agent_message events.
+type AgentMessagePayload struct {
+	Text     string `json:"text"`
+	Thinking bool   `json:"thinking,omitempty"` // reasoning rather than the reply
 }
 
 // Alternative is an option the agent considered and did not take.

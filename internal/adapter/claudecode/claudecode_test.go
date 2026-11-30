@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"alog/internal/adapter/hookio"
 	"alog/internal/event"
 )
 
@@ -67,7 +68,7 @@ func TestTranslate(t *testing.T) {
 func TestLargeToolOutputIsClipped(t *testing.T) {
 	big := strings.Repeat("x", 100_000)
 	ev := translate(t, map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_response": big})
-	if len(ev.Payload) > maxRaw+500 {
+	if len(ev.Payload) > hookio.MaxRaw+500 {
 		t.Fatalf("payload not clipped: %d bytes", len(ev.Payload))
 	}
 	if !strings.Contains(string(ev.Payload), `"truncated":true`) {
@@ -115,7 +116,7 @@ func TestInstallKeepsOtherSettingsAndIsIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	settings, err := readSettings(path)
+	settings, err := hookio.ReadJSON(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +139,7 @@ func TestInstallKeepsOtherSettingsAndIsIdempotent(t *testing.T) {
 	if err := Uninstall(path, true); err != nil {
 		t.Fatal(err)
 	}
-	settings, _ = readSettings(path)
+	settings, _ = hookio.ReadJSON(path)
 	hooks = settings["hooks"].(map[string]any)
 	if len(hooks) != 1 || !strings.Contains(mustJSON(hooks["PostToolUse"]), "gofmt -w") {
 		t.Errorf("after uninstall hooks = %s", mustJSON(hooks))
@@ -168,8 +169,8 @@ func TestCommandQuotesPaths(t *testing.T) {
 
 func countAlog(v any) int {
 	n := 0
-	for _, g := range asList(v) {
-		for _, h := range asList(g.(map[string]any)["hooks"]) {
+	for _, g := range hookio.AsList(v) {
+		for _, h := range hookio.AsList(g.(map[string]any)["hooks"]) {
 			if cmd, _ := h.(map[string]any)["command"].(string); strings.Contains(cmd, HookMarker) {
 				n++
 			}

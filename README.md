@@ -23,6 +23,36 @@ alog log
 `--shared` writes the committed `.claude/settings.json`, and `--global` writes `~/.claude/settings.json`
 (then run `alog init` in each project you want recorded). `alog uninstall claude-code` removes the hooks.
 
+## Record Cursor
+
+```bash
+alog install cursor            # hooks in .cursor/hooks.json (or --global for ~/.cursor/hooks.json)
+```
+
+alog uses only Cursor's observing hooks, never the ones that can allow or block an action.
+
+## Record any other agent
+
+```bash
+alog run -- aider              # or codex, gemini, your own script…
+alog run --agent bot --quiet 20s -- ./my-agent.sh
+```
+
+With no hooks to listen to, alog watches the files: a turn starts when files begin to change
+and is snapshotted once they've been quiet for `--quiet` (default 10s). Prompts aren't captured this way.
+
+## Let the agent log its own decisions (MCP)
+
+`alog mcp` is an MCP server with one tool, `log_decision`. Agents that call it record their
+decisions as they make them, with reasons and rejected options. These show as `•` (inferred ones are `◦`).
+
+```bash
+claude mcp add alog -- ~/go/bin/alog mcp          # Claude Code
+# Cursor: add {"mcpServers": {"alog": {"command": "/path/to/alog", "args": ["mcp"]}}} to .cursor/mcp.json
+```
+
+The decision joins the agent's open turn (under `alog run`, its own session).
+
 ## Explore the history
 
 ```bash

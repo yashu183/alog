@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -72,6 +73,34 @@ type SessionState struct {
 	Current    record.Note `json:"current"`
 	LastCommit string      `json:"last_commit,omitempty"` // commit of the last finished turn
 	Last       record.Note `json:"last"`                  // note of the last finished turn
+	UpdatedAt  time.Time   `json:"updated_at,omitzero"`   // when the last event arrived
+}
+
+// Sessions returns every session's state, most recently active first.
+func (s Store) Sessions() ([]SessionState, error) {
+	entries, err := os.ReadDir(s.SessionsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []SessionState
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.SessionsDir(), e.Name()))
+		if err != nil {
+			continue
+		}
+		var st SessionState
+		if json.Unmarshal(data, &st) == nil && st.Session != "" {
+			out = append(out, st)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	return out, nil
 }
 
 func safeName(s string) string {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"alog/internal/adapter/hookio"
 	"alog/internal/event"
 )
 
@@ -32,10 +33,6 @@ var Events = []string{
 
 // ToolEvents take a matcher; "*" matches every tool.
 var ToolEvents = map[string]bool{"PreToolUse": true, "PostToolUse": true, "PostToolUseFailure": true}
-
-// maxRaw caps how much of a tool's input or output is kept per event. Tool
-// output can be whole files; the snapshot already holds the real content.
-const maxRaw = 4096
 
 type hookInput struct {
 	SessionID            string          `json:"session_id"`
@@ -75,13 +72,13 @@ func Translate(raw []byte) (*event.Event, error) {
 		payload = event.PromptPayload{Text: in.Prompt}
 	case "PreToolUse":
 		ev.Kind = event.ToolCall
-		payload = event.ToolPayload{Name: in.ToolName, ID: in.ToolUseID, Input: clip(in.ToolInput)}
+		payload = event.ToolPayload{Name: in.ToolName, ID: in.ToolUseID, Input: hookio.Clip(in.ToolInput)}
 	case "PostToolUse":
 		ev.Kind = event.ToolResult
-		payload = event.ToolPayload{Name: in.ToolName, ID: in.ToolUseID, Output: clip(in.ToolResponse)}
+		payload = event.ToolPayload{Name: in.ToolName, ID: in.ToolUseID, Output: hookio.Clip(in.ToolResponse)}
 	case "PostToolUseFailure":
 		ev.Kind = event.ToolResult
-		payload = event.ToolPayload{Name: in.ToolName, ID: in.ToolUseID, Error: truncate(in.Error, maxRaw)}
+		payload = event.ToolPayload{Name: in.ToolName, ID: in.ToolUseID, Error: hookio.Truncate(in.Error, hookio.MaxRaw)}
 	case "Stop":
 		ev.Kind = event.TurnEnd
 		summary := in.LastAssistantMessage
@@ -104,26 +101,6 @@ func Translate(raw []byte) (*event.Event, error) {
 	}
 	ev.Payload = b
 	return ev, nil
-}
-
-// clip keeps small JSON values as they are and replaces large ones with a preview.
-func clip(raw json.RawMessage) json.RawMessage {
-	if len(raw) <= maxRaw {
-		return raw
-	}
-	b, _ := json.Marshal(map[string]any{
-		"truncated": true,
-		"bytes":     len(raw),
-		"preview":   truncate(string(raw), maxRaw/2),
-	})
-	return b
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return strings.ToValidUTF8(s[:n], "") + "…"
 }
 
 // LastAssistantText returns the text of the last assistant message in a Claude

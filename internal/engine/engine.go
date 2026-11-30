@@ -155,13 +155,25 @@ func (e *Engine) Handle(ev event.Event) error {
 			snapErr = e.setNote(s.LastCommit, s.Last)
 		}
 
+	case event.AgentMessage:
+		var p event.AgentMessagePayload
+		_ = json.Unmarshal(ev.Payload, &p)
+		if s.Open && !p.Thinking && strings.TrimSpace(p.Text) != "" {
+			s.Current.Summary = p.Text // the latest reply becomes the turn's summary
+		}
+
 	case event.TurnEnd:
 		if s.Open {
 			var p event.TurnEndPayload
 			_ = json.Unmarshal(ev.Payload, &p)
-			snapErr = e.endTurn(s, p.Summary, ev.TS)
+			if p.SkipIfUnchanged {
+				snapErr = e.endTurnIfChanged(s, p.Summary, ev.TS)
+			} else {
+				snapErr = e.endTurn(s, p.Summary, ev.TS)
+			}
 		}
 	}
+	s.UpdatedAt = ev.TS
 
 	if ev.Turn == 0 {
 		ev.Turn = s.Turn
@@ -210,11 +222,29 @@ func (e *Engine) gitRef() *record.GitRef {
 // endTurn snapshots the work tree as the agent's turn. A turn is committed even
 // when no files changed, so question-only turns still show up in history.
 func (e *Engine) endTurn(s *store.SessionState, summary string, ts time.Time) error {
+	return e.finishTurn(s, summary, ts, true)
+}
+
+// endTurnIfChanged ends the turn like endTurn, but drops it (and gives its
+// number back) when no file changed and nothing was decided.
+func (e *Engine) endTurnIfChanged(s *store.SessionState, summary string, ts time.Time) error {
+	return e.finishTurn(s, summary, ts, len(s.Current.Decisions) > 0)
+}
+
+func (e *Engine) finishTurn(s *store.SessionState, summary string, ts time.Time, keepEmpty bool) error {
 	n := s.Current
-	n.Summary = summary
+	if summary != "" {
+		n.Summary = summary
+	}
 	n.EndedAt = ts
 	n.GitAfter = e.gitRef()
-	hash, err := e.commit(turnMessage(n), agentAuthor(s.Agent), true, n)
+	hash, err := e.commit(turnMessage(n), agentAuthor(s.Agent), keepEmpty, n)
+	if err == nil && hash == "" { // nothing changed: the turn never happened
+		s.Turn--
+		s.Open = false
+		s.Current = record.Note{}
+		return nil
+	}
 	s.Open = false
 	s.LastCommit = hash
 	s.Last = n

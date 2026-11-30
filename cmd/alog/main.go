@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"alog/internal/adapter/claudecode"
+	"alog/internal/adapter/cursor"
+	"alog/internal/adapter/hookio"
 	"alog/internal/engine"
 	"alog/internal/event"
 	"alog/internal/history"
@@ -43,8 +45,13 @@ Usage:
                              settings are in .alog/config.json
   alog event [--dir D]       read agent events (JSON, one or more) from stdin
 
+  alog run [--agent NAME] [--quiet 10s] -- <command> [args...]
+                             record any agent without hooks: snapshots when its file
+                             changes go quiet
+  alog mcp [--dir D]         MCP server with a log_decision tool, for any MCP agent
+
   alog install <agent> [--shared | --global | --print]
-                             hook alog into an agent (supported: claude-code)
+                             hook alog into an agent (claude-code, cursor)
   alog uninstall <agent> [--shared | --global]
   alog hook <agent>          called by the agent's hooks; reads its hook JSON on stdin
   alog version
@@ -72,6 +79,10 @@ func main() {
 		err = cmdWhy(os.Args[2:])
 	case "extract":
 		err = cmdExtract(os.Args[2:])
+	case "run":
+		err = cmdRun(os.Args[2:])
+	case "mcp":
+		err = cmdMCP(os.Args[2:])
 	case "hook":
 		err = cmdHook(os.Args[2:])
 	case "install":
@@ -160,7 +171,7 @@ func handle(ev event.Event, dir string) error {
 	if err != nil {
 		return err
 	}
-	eng.OnTurnEnd = func(hash string, _ record.Note) { startExtract(eng, hash) }
+	watchExtract(eng)
 	if err := eng.Handle(ev); err != nil {
 		eng.LogError(err)
 		return err
@@ -168,8 +179,10 @@ func handle(ev event.Event, dir string) error {
 	return nil
 }
 
-// cmdHook is what an agent's hooks run. It never fails and never writes to
-// stdout: Claude Code adds a UserPromptSubmit hook's stdout to the agent's context.
+// cmdHook is what an agent's hooks run. It never fails. It writes to stdout
+// only what the agent requires: nothing for Claude Code (which adds a
+// UserPromptSubmit hook's stdout to the agent's context), and Cursor's
+// {"continue":true} for beforeSubmitPrompt.
 func cmdHook(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: alog hook <agent>")
@@ -190,8 +203,24 @@ func cmdHook(args []string) error {
 				err = handle(*ev, "")
 			}
 		}
+	case "cursor":
+		var raw []byte
+		raw, err = io.ReadAll(os.Stdin)
+		// Answer first, so a problem in alog can never hold up the prompt.
+		if resp := cursor.Response(cursor.HookEventName(raw)); resp != nil {
+			_, _ = os.Stdout.Write(resp)
+		}
+		if err == nil {
+			var evs []event.Event
+			evs, err = cursor.Translate(raw)
+			for _, ev := range evs {
+				if e := handle(ev, ""); e != nil {
+					err = errors.Join(err, e)
+				}
+			}
+		}
 	default:
-		err = fmt.Errorf("unknown agent %q (supported: claude-code)", args[0])
+		err = fmt.Errorf("unknown agent %q (supported: claude-code, cursor)", args[0])
 	}
 	if err != nil && !*strict {
 		fmt.Fprintln(os.Stderr, "alog:", err)
@@ -202,16 +231,21 @@ func cmdHook(args []string) error {
 
 // cmdInstall adds (or removes) alog's hooks in an agent's settings.
 //
-// By default it writes the project's .claude/settings.local.json: the hook
-// command holds this machine's path to alog, so it shouldn't be committed.
-// --shared writes .claude/settings.json, --global writes ~/.claude/settings.json.
+// Claude Code: by default the project's .claude/settings.local.json, because
+// the hook command holds this machine's path to alog and shouldn't be
+// committed. --shared writes .claude/settings.json, --global ~/.claude/settings.json.
+//
+// Cursor: the project's .cursor/hooks.json (Cursor has no local-only file), or
+// ~/.cursor/hooks.json with --global.
 func cmdInstall(args []string, install bool) error {
-	if len(args) == 0 || args[0] != "claude-code" {
-		return errors.New("usage: alog install|uninstall claude-code [--shared | --global | --print] [--dir D]")
+	const usageLine = "usage: alog install|uninstall <claude-code | cursor> [--shared | --global | --print] [--dir D]"
+	if len(args) == 0 || (args[0] != "claude-code" && args[0] != cursor.AgentName) {
+		return errors.New(usageLine)
 	}
+	agent := args[0]
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
-	shared := fs.Bool("shared", false, "use the project's committed .claude/settings.json")
-	global := fs.Bool("global", false, "use ~/.claude/settings.json (all projects; only those with `alog init` are recorded)")
+	shared := fs.Bool("shared", false, "claude-code: use the project's committed .claude/settings.json")
+	global := fs.Bool("global", false, "use the agent's user-wide settings (all projects; only those with `alog init` are recorded)")
 	printOnly := fs.Bool("print", false, "print the hook command instead of writing settings")
 	dir := fs.String("dir", ".", "project directory")
 	_ = fs.Parse(args[1:])
@@ -223,9 +257,12 @@ func cmdInstall(args []string, install bool) error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
-	command := claudecode.Command(exe)
+	command, events := claudecode.Command(exe), claudecode.Events
+	if agent == cursor.AgentName {
+		command, events = cursor.Command(exe), cursor.Events
+	}
 	if *printOnly {
-		fmt.Printf("Hook command: %s\nEvents: %v\n", command, claudecode.Events)
+		fmt.Printf("Hook command: %s\nEvents: %v\n", command, events)
 		return nil
 	}
 
@@ -233,13 +270,17 @@ func cmdInstall(args []string, install bool) error {
 	if err != nil {
 		return err
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
 	var path string
 	switch {
+	case agent == cursor.AgentName && *global:
+		path = filepath.Join(home, ".cursor", "hooks.json")
+	case agent == cursor.AgentName:
+		path = filepath.Join(root, ".cursor", "hooks.json")
 	case *global:
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
 		path = filepath.Join(home, ".claude", "settings.json")
 	case *shared:
 		path = filepath.Join(root, ".claude", "settings.json")
@@ -247,18 +288,28 @@ func cmdInstall(args []string, install bool) error {
 		path = filepath.Join(root, ".claude", "settings.local.json")
 	}
 
-	// Inside a project, alog's own history keeps the previous settings file, so a
-	// .bak would only be clutter. The global file isn't tracked, so back it up.
+	// Inside a project, alog's own history keeps the previous file, so a .bak
+	// would only be clutter. User-wide files aren't tracked, so back them up.
 	backup := *global
 	if !install {
-		if err := claudecode.Uninstall(path, backup); err != nil {
+		if agent == cursor.AgentName {
+			err = cursor.Uninstall(path, backup)
+		} else {
+			err = claudecode.Uninstall(path, backup)
+		}
+		if err != nil {
 			return err
 		}
 		fmt.Printf("Removed alog hooks from %s\n", path)
 		return nil
 	}
 
-	if err := claudecode.Install(path, command, backup); err != nil {
+	if agent == cursor.AgentName {
+		err = cursor.Install(path, command, backup)
+	} else {
+		err = claudecode.Install(path, command, backup)
+	}
+	if err != nil {
 		return err
 	}
 	// Init after writing settings, so the baseline already includes them and
@@ -270,11 +321,16 @@ func cmdInstall(args []string, install bool) error {
 	}
 	fmt.Printf("Installed alog hooks in %s\n", path)
 	fmt.Printf("  command: %s\n", command)
-	if *global {
+	switch {
+	case *global:
 		fmt.Println("  Run `alog init` in each project you want recorded.")
-	} else {
-		fmt.Printf("  Recording Claude Code sessions in %s\n", root)
+	default:
+		fmt.Printf("  Recording %s sessions in %s\n", agent, root)
 	}
+	if agent == cursor.AgentName && !*global {
+		fmt.Println("  Note: this file holds this machine's path to alog. Use --global, or keep it out of git, if you share the repo.")
+	}
+	fmt.Printf("  Optional: let the agent log its own decisions with the MCP server `%s mcp`\n", hookio.QuoteCommand(exe))
 	return nil
 }
 

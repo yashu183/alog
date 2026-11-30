@@ -61,13 +61,14 @@ Every adapter emits these events, one JSON object each. `alog event` reads them 
 
 | kind | payload | effect |
 |---|---|---|
+| `agent_message` | `{"text": "…", "thinking": false}` | the latest reply becomes the turn's summary; extraction reads all of them |
 | `session_start` | free-form | recorded only |
 | `prompt` | `{"text": "…"}` | starts a turn (closes any open one first) |
 | `turn_start` | `{"text": "…"}` optional | same as `prompt`, for agents with no prompt text |
 | `tool_call` | `{"name": "Edit", "input": {…}}` | counted toward the turn; starts a turn if none is open |
 | `tool_result` | `{"name": "Edit", "output": …}` | recorded only |
 | `decision` | see below | attached to the open turn, or added to the last finished turn |
-| `turn_end` | `{"summary": "agent's final message"}` | snapshots the turn |
+| `turn_end` | `{"summary": "…", "transcript": "path", "skip_if_unchanged": false}` | snapshots the turn; with `skip_if_unchanged`, a turn with no changes and no decisions is dropped |
 
 `id`, `ts`, `v`, `turn` and `step` are filled in when missing. Only `agent`, `session` and `kind` are required.
 
@@ -82,6 +83,25 @@ Every adapter emits these events, one JSON object each. `alog event` reads them 
  "files": ["src/middleware/ratelimit.ts"],
  "revisit": "if deployed multi-instance"}
 ```
+
+## Adapters
+
+- **Claude Code** (`alog install claude-code`): `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
+  `PostToolUseFailure`, `Stop`, `SessionEnd`. The hook prints nothing (stdout would enter the agent's context).
+  Extraction reads the agent's words from its transcript.
+- **Cursor** (`alog install cursor`, `.cursor/hooks.json`): `sessionStart`, `beforeSubmitPrompt`, `postToolUse`,
+  `postToolUseFailure`, `afterAgentThought`, `afterAgentResponse`, `stop`, `sessionEnd`. Session = `conversation_id`.
+  - Thoughts and replies become `agent_message` events, which extraction reads.
+  - `beforeSubmitPrompt` is answered with `{"continue":true}`.
+  - **Permission hooks** (`preToolUse`, `beforeShellExecution`, `beforeReadFile`, …) are never used.
+    Empty output blocks the action, and answering `allow` could skip the user's own approval prompts.
+- **Anything else** (`alog run -- <cmd>`): alog polls a fingerprint of the work tree (changed paths, sizes, mtimes).
+  - The first change opens activity. After `--quiet` with no change, the turn is snapshotted and the next one opens.
+  - Turns with no changes and no decisions are dropped.
+  - The child gets `ALOG_SESSION`, `ALOG_AGENT` and `ALOG_DIR`. Its exit code is passed through, and Ctrl-C goes to the agent.
+- **MCP** (`alog mcp`): a stdio JSON-RPC server with one tool, `log_decision` (the decision record below).
+  It attaches to `ALOG_SESSION` if set, else the most recently active session with an open turn (within 2 hours),
+  else the most recent session's last turn.
 
 ## Snapshots: the shadow repo
 
@@ -163,6 +183,6 @@ text sent to the model is redacted too. Snapshots hold the files as they are, so
 2. ✅ **Claude Code adapter:** `alog install claude-code` / `alog hook claude-code`; each turn records the project's git branch and HEAD (`git_before` / `git_after`)
 3. ✅ **`alog show [ref]`** (prompt, decisions, summary, steps rebuilt from events, git, diff) and **`alog why <file>[:line[-end]]`** (blame on the shadow repo against the file on disk, grouped by snapshot, then the note)
 4. ✅ **Decision extraction** (`alog extract`, background after each turn, local model with exact-sentence evidence, heuristic fallback) and **hiding secrets** before anything is stored
-5. `alog run -- <cmd>` wrapper, Cursor adapter, MCP `log_decision` server
+5. ✅ **`alog run -- <cmd>`** wrapper for any agent, **Cursor adapter**, **MCP `log_decision` server** (`alog mcp`)
 6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
 7. SQLite index and search, web timeline view

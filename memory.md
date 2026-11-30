@@ -112,6 +112,26 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **No-model fallback (heuristic):** sentences with choice cues ("instead of", "rather than", "I'll use", "decided to", …), split into what/why at "because", "so that", etc. Crude but never invents: every decision is a real sentence.
 - **Secrets are redacted before anything is stored:** every event payload is redacted in `Engine.Handle`, before the event log, notes and commit messages. Patterns: private key blocks, AWS, GitHub, `sk-…` (Anthropic/OpenAI), Slack, Google, Stripe, JWT, Bearer tokens, passwords in URLs, and `password=` / `api_key:` / `TOKEN=` style assignments (also inside JSON). Replacements keep JSON valid. Text sent to the model is redacted too.
 
+### 2026-11-30: Step 5 decisions (`alog run`, Cursor, MCP)
+
+- **Cursor hooks were checked against the current docs** (cursor.com/docs/agent/hooks): `.cursor/hooks.json` / `~/.cursor/hooks.json`, `{"version":1,"hooks":{event:[{"command","timeout"}]}}`, session id = `conversation_id`, common fields include `workspace_roots` and `transcript_path`.
+- **alog never registers Cursor's permission hooks** (`preToolUse`, `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile`). Invalid or empty output blocks the action, and answering `"allow"` could skip the user's own approval. `postToolUse` / `postToolUseFailure` give the call and its result together, so each becomes a `tool_call` plus a `tool_result`.
+- **`beforeSubmitPrompt` is answered with `{"continue":true}`**, printed before alog does any work, so an alog problem can't hold up a prompt.
+- **New generic event `agent_message`** (`{text, thinking}`), fed by Cursor's `afterAgentResponse` and `afterAgentThought`. The latest reply becomes the turn's summary, and extraction reads all of them when the agent has no transcript alog can read. So extraction now works for any agent that reports its words, not just Claude Code.
+- **Cursor's project hooks file is meant to be committed** (it has no local variant), but alog's command holds this machine's path. Install says so and suggests `--global`.
+- **`alog run -- <cmd>`** for agents without hooks:
+  - It polls a fingerprint of the work tree every 2 s (`git status` paths plus size and mtime). After changes, `--quiet` (default 10 s) of no change ends the turn and opens the next.
+  - A turn is opened straight away at start, so the first edits are the agent's and not a gap.
+  - New `turn_end` option `skip_if_unchanged`: a turn with no changes and no decisions is dropped and its number reused, so idle periods don't create empty turns.
+  - Prompts aren't captured (interactive TUIs).
+  - It initialises alog if needed, passes `ALOG_SESSION` / `ALOG_AGENT` / `ALOG_DIR` to the child, ignores Ctrl-C itself so it can record the last turn, and exits with the agent's exit code.
+- **`alog mcp`**: a hand-written MCP server (JSON-RPC 2.0, newline-delimited stdio, standard library only).
+  - Supports `initialize` (echoes known protocol versions, else `2025-06-18`), `ping`, `tools/list` and `tools/call`.
+  - The one tool is `log_decision`, with the full decision record as its schema. Its description tells the agent when to call it (real choices, not routine steps).
+  - Errors come back as `isError` tool results, so the agent sees them. `source` and `evidence` are cleared, so an agent can't pass a decision off as inferred.
+- **Which turn an MCP decision joins:** `ALOG_SESSION` if set, else the most recently active session with an open turn (within 2 hours), else the most recent session's last turn. Sessions now record `updated_at`, and `Store.Sessions()` lists them most recent first.
+- **Shared adapter helpers moved to `internal/adapter/hookio`** (clipping, JSON settings read/write, quoting).
+
 ---
 
 ## Progress
@@ -139,7 +159,16 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - New: `internal/redact`, `internal/config`, `internal/extract` (input gathering, Ollama client, model prompt and schema, heuristic, text helpers), `claudecode.TurnText`, `Engine.OnTurnEnd` and `Engine.SetExtracted`, `alog extract`, `cmd/alog/detach_*.go`. Events: `turn_end` carries `transcript`; decisions gained `source` and `evidence`; notes gained `extracted`.
 - **Verification:** `go vet` and `gofmt` clean, all tests passing (adapter 8, config 1, engine 11, extract 7, history 7, redact 2). The extractor is tested against a fake Ollama server (kind filter, sentence bounds, evidence, file matching, the contrast rule, code blocks left out, thinking flag, bad JSON, missing model, fallback when Ollama is down).
 - End-to-end in a scratch repo: the hook returned in 0.19 s, the background run saved the decision with its evidence, and a GitHub token in the prompt was redacted everywhere (0 copies in the event log).
-- Installed the new build and ran `alog extract --all` on this repo's own history.
+- Installed the new build and ran `alog extract --all` on this repo's own history: 15 turns, no errors. Good results on design-heavy turns (turn 1: five correct choices with reasons, turn 7: two choices the first dry run missed), and nothing on trivial turns. Weak spot: it sometimes lists the user's own instructions (turn 6, the commit-message rules) as the agent's choices.
+
+### 2026-11-30: Step 5 (`alog run`, Cursor adapter, MCP `log_decision`) ✅ done and verified
+- New: `internal/adapter/cursor` (translate + install), `internal/adapter/hookio`, `internal/mcp`, `cmd/alog/run.go`, `cmd/alog/mcp.go`, `shadow.Fingerprint`, `store.Sessions`, the `agent_message` event, and `turn_end.skip_if_unchanged`.
+- **Verification:** `go vet` and `gofmt` clean, all tests passing in 9 packages (new: cursor adapter 3, MCP 1 covering the whole protocol exchange, session picking 1, engine 3 more).
+- **End-to-end `alog run`:** a scripted agent made two bursts of edits and called `alog mcp` in between. Result: two turns split by the quiet period, the MCP decision on turn 1, the agent's exit code (3) passed through, and an empty errors.log.
+- **End-to-end Cursor:** real-shaped payloads for every hook through `alog hook cursor`.
+  - `{"continue":true}` came back for the prompt, and every hook exited 0.
+  - Recorded: the prompt (API key redacted), the Write step, the reply as the summary, and the snapshot.
+  - The heuristic extracted the decision from the `agent_message` text.
 
 ---
 
@@ -148,7 +177,10 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - Irreversible side effects (`git push`, deploys, DB writes) are only recorded, not yet flagged.
 - Secret redaction is pattern-based: unusual secret formats get through, and code that names a variable `token` or `password` can be over-redacted in the event log (the snapshot keeps the real file). Files with secrets that aren't gitignored (e.g. a committed `.env`) are still snapshotted as they are.
 - Extraction quality depends on the agent explaining itself. A turn that only narrates ("Now the views…") gives few or no decisions. `qwen3:8b` sometimes picks a nearby sentence as evidence, or calls a strong suggestion a choice.
-- Extraction reads the agent's text only for Claude Code (its transcript). Other agents get the summary only until their adapters add a transcript reader.
+- Extraction reads the agent's words from the Claude Code transcript, or from `agent_message` events (Cursor). Agents under `alog run` give no text, so only MCP-logged decisions appear for them.
+- `alog run` can't tell an agent's edits from yours made at the same time, and it captures no prompts. A turn boundary is a guess from quiet periods, so a slow agent may be split into several turns (raise `--quiet`).
+- The Cursor adapter was built from the docs and tested with simulated payloads, not yet in a live Cursor session.
+- MCP decisions join the most recently active open turn. With two agents active at once in one project, a decision can land on the wrong one, unless the agent runs under `alog run` (`ALOG_SESSION`).
 - Each background extraction is a separate process. Many quick turns in a row queue up in Ollama, and each holds the model for ~40 s with thinking on.
 - File locking is Unix only; Windows is a TODO.
 - Nested git repos inside a project are stored as gitlinks, not their contents.
@@ -168,6 +200,6 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 2. ✅ Claude Code adapter (`alog hook` / `install` / `uninstall`), the project's git branch and `HEAD` recorded on each turn, alog used on this repo itself
 3. ✅ `alog show <turn>`, `alog why <file>:<line>`
 4. ✅ Decision extraction (model plus a no-model fallback), hiding secrets
-5. ⏭ `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
-6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
+5. ✅ `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
+6. ⏭ `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
 7. SQLite index and search, web timeline view

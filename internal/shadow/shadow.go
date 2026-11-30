@@ -4,6 +4,8 @@ package shadow
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -334,4 +336,26 @@ func (r Repo) LogWith(o LogOptions) ([]Entry, error) {
 		entries = append(entries, e)
 	}
 	return entries, nil
+}
+
+// Fingerprint summarises the work tree's changes since the last snapshot: the
+// changed paths plus each one's size and modification time. It changes
+// whenever a file is edited, so polling it shows when an agent is active.
+func (r Repo) Fingerprint() (string, error) {
+	out, _, err := r.run(nil, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, entry := range strings.Split(out, "\x00") {
+		if len(entry) < 4 {
+			continue
+		}
+		path := entry[3:]
+		fmt.Fprintf(h, "%s\x00", entry)
+		if fi, err := os.Lstat(filepath.Join(r.WorkTree, path)); err == nil {
+			fmt.Fprintf(h, "%d %d\x00", fi.Size(), fi.ModTime().UnixNano())
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
