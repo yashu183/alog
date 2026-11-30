@@ -434,3 +434,150 @@ func TestSessionsMostRecentFirst(t *testing.T) {
 		t.Errorf("sessions = %+v %v", ss, err)
 	}
 }
+
+func TestEffectsAreFlagged(t *testing.T) {
+	h := newHarness(t)
+	h.send(event.Prompt, event.PromptPayload{Text: "ship it"})
+	h.send(event.ToolCall, event.ToolPayload{Name: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`)})
+	h.send(event.ToolCall, event.ToolPayload{Name: "Bash", Input: json.RawMessage(`{"command":"git push origin main"}`)})
+	h.send(event.ToolCall, event.ToolPayload{Name: "mcp__slack__post", Input: json.RawMessage(`{}`)})
+	h.send(event.TurnEnd, nil)
+	_, notes := h.log()
+	fx := notes[0].Effects
+	if len(fx) != 2 || fx[0].Label != "git push" || fx[0].Step != 2 || fx[1].Label != "external tool" || fx[1].Step != 3 {
+		t.Errorf("effects = %+v", fx)
+	}
+}
+
+func TestStepSnapshots(t *testing.T) {
+	h := newHarness(t)
+	h.eng.StepSnapshots = true
+	step := func(tool, file, content string) {
+		h.send(event.ToolCall, event.ToolPayload{Name: tool})
+		if file != "" {
+			writeFile(t, h.dir, file, content)
+		}
+		h.send(event.ToolResult, event.ToolPayload{Name: tool})
+	}
+	h.send(event.Prompt, event.PromptPayload{Text: "two edits"})
+	step("Edit", "a.go", "a\n")  // 1: snapshot
+	step("Read", "", "")         // 2: read-only, skipped
+	step("Bash", "", "")         // 3: changed nothing, no snapshot
+	step("Write", "b.go", "b\n") // 4: snapshot
+	h.send(event.TurnEnd, nil)
+
+	entries, notes := h.log()
+	snaps := notes[0].StepSnapshots
+	if len(snaps) != 2 || snaps[1] == "" || snaps[4] == "" {
+		t.Fatalf("step snapshots = %v", snaps)
+	}
+	// The main history is unchanged: the turn commit holds both files.
+	if !hasFile(entries[0].Files, "a.go") || !hasFile(entries[0].Files, "b.go") {
+		t.Errorf("turn files = %+v", entries[0].Files)
+	}
+	if len(entries) != 2 {
+		t.Errorf("step snapshots must not be on the main history: %d entries", len(entries))
+	}
+	// Step 4 is chained after step 1 and only adds b.go.
+	s4, err := h.eng.Repo.Entry(snaps[4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	n4 := record.Parse(s4.Note)
+	if n4.Kind != record.Step || n4.Step != 4 || n4.Tool != "Write" || len(s4.Files) != 1 || s4.Files[0].Path != "b.go" {
+		t.Errorf("step 4 = %+v %+v", n4, s4.Files)
+	}
+}
+
+func TestRewindAndUndo(t *testing.T) {
+	h := newHarness(t) // baseline: main.go
+	h.send(event.Prompt, event.PromptPayload{Text: "add files"})
+	writeFile(t, h.dir, "main.go", "package main // v2\n")
+	writeFile(t, h.dir, "pkg/new/file.go", "package new\n")
+	h.send(event.TurnEnd, nil)
+	writeFile(t, h.dir, "main.go", "package main // v3 unsaved\n")
+	writeFile(t, h.dir, "ignored.log", "keep me\n")
+	writeFile(t, h.dir, ".gitignore", "*.log\n")
+
+	entries, _ := h.log()
+	baseline := entries[len(entries)-1].Hash
+	res, err := h.eng.Rewind(baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Saved == "" || res.Commit == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(h.dir, name)); return string(b) }
+	if read("main.go") != "package main\n" {
+		t.Errorf("main.go = %q", read("main.go"))
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "pkg")); !os.IsNotExist(err) {
+		t.Error("pkg/new/file.go and its empty folders should be gone")
+	}
+	if read("ignored.log") != "keep me\n" {
+		t.Error("ignored files must not be touched")
+	}
+	_, notes := h.log()
+	if notes[0].Kind != record.Rewind || notes[0].Target != baseline || notes[1].Kind != record.Gap {
+		t.Errorf("history = %+v / %+v", notes[0], notes[1])
+	}
+
+	// Undo: rewind to the state saved before the rewind.
+	if _, err := h.eng.Rewind(res.Saved); err != nil {
+		t.Fatal(err)
+	}
+	if read("main.go") != "package main // v3 unsaved\n" || read("pkg/new/file.go") != "package new\n" {
+		t.Errorf("undo didn't restore: main.go=%q", read("main.go"))
+	}
+}
+
+func TestInitForkRecordsOrigin(t *testing.T) {
+	requireGit(t)
+	dir := t.TempDir()
+	writeFile(t, dir, "a.txt", "a\n")
+	eng, err := engine.InitFork(dir, "/src/proj@abc1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := eng.Repo.Log(0)
+	if n := record.Parse(entries[0].Note); n.Kind != record.Baseline || n.ForkOf != "/src/proj@abc1234" {
+		t.Errorf("baseline = %+v", n)
+	}
+}
+
+func TestEffectsSince(t *testing.T) {
+	h := newHarness(t)
+	h.eng.StepSnapshots = true
+	push := json.RawMessage(`{"command":"git push"}`)
+	h.send(event.Prompt, event.PromptPayload{Text: "one"})
+	h.send(event.ToolCall, event.ToolPayload{Name: "Bash", Input: push}) // step 1: effect
+	h.send(event.ToolCall, event.ToolPayload{Name: "Edit"})              // step 2
+	writeFile(t, h.dir, "x.go", "x\n")
+	h.send(event.ToolResult, event.ToolPayload{Name: "Edit"})
+	h.send(event.ToolCall, event.ToolPayload{Name: "Bash", Input: push}) // step 3: effect
+	h.send(event.TurnEnd, nil)
+	h.send(event.Prompt, event.PromptPayload{Text: "two"})
+	h.send(event.ToolCall, event.ToolPayload{Name: "Bash", Input: push})
+	h.send(event.TurnEnd, nil)
+
+	entries, notes := h.log()
+	count := func(fx []engine.TurnEffects) int {
+		c := 0
+		for _, t := range fx {
+			c += len(t.Note.Effects)
+		}
+		return c
+	}
+	baseline := entries[len(entries)-1].Hash
+	if c := count(engine.EffectsSince(entries, baseline, notes[len(notes)-1])); c != 3 {
+		t.Errorf("since baseline = %d, want 3", c)
+	}
+	if c := count(engine.EffectsSince(entries, entries[1].Hash, notes[1])); c != 1 {
+		t.Errorf("since turn 1 = %d, want 1", c)
+	}
+	step2, _ := h.eng.Repo.Entry(notes[1].StepSnapshots[2])
+	if c := count(engine.EffectsSince(entries, step2.Hash, record.Parse(step2.Note))); c != 2 {
+		t.Errorf("since turn 1 step 2 = %d, want 2 (step 3 and turn 2)", c)
+	}
+}

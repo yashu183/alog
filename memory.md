@@ -132,6 +132,27 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Which turn an MCP decision joins:** `ALOG_SESSION` if set, else the most recently active session with an open turn (within 2 hours), else the most recent session's last turn. Sessions now record `updated_at`, and `Store.Sessions()` lists them most recent first.
 - **Shared adapter helpers moved to `internal/adapter/hookio`** (clipping, JSON settings read/write, quoting).
 
+### 2026-11-30: Step 6 decisions (rewind, fork, effects, step snapshots)
+
+- **Effects = tool calls that reach outside the project folder**, which restoring files can't undo.
+  - Shell commands (`Bash`, Cursor `Shell`, …) are matched against ordered patterns: git push, git history rewrite (reset --hard, rebase, amend, branch -D, clean -f), publish, pull request, deploy, cloud write, database write, remote write (curl POST/PUT/-d, scp, rsync to host), delete outside the project (`rm` of `~` or `/` paths), system install, message.
+  - Every MCP tool counts as "external tool", except alog's own.
+  - Deliberately *not* flagged: `rm -rf build/`, a plain `git commit`, read-only `psql` / `curl`. Those stay in the project or only read.
+  - Stored on the turn note (`effects`, with the step number), shown in red in `log` / `show`, and listed before a rewind.
+- **`alog rewind <ref>` restores files, not the world.** It snapshots unsaved changes first (as a gap commit), so every rewind is undoable, and it prints the hash to undo with.
+  - It writes back changed and deleted files and removes files that didn't exist then, including empty folders.
+  - It records a `rewind` snapshot, never touches ignored files or `.git`, and only *mentions* when the project's HEAD was different then.
+  - It asks for confirmation (`--yes` to skip; with no terminal it refuses rather than assuming yes), offers `--dry-run`, and refuses while any session has an open turn (`--force`).
+- **`alog fork <ref> <dir>`.** In a git project whose old commit still exists, it creates a **detached `git worktree`** at the commit the snapshot was based on, exports the snapshot's files on top and removes files the snapshot lacked. Uncommitted work is visible as changes, and `git switch -c` keeps it as a branch. Otherwise it's a plain export (`--no-git` forces this).
+  - The fork gets its own alog, with a baseline noting `fork_of`. It refuses a non-empty target or one inside the project.
+- **Step snapshots live on a side ref** (`refs/alog/steps/<session>/<turn>`, via `write-tree` + `commit-tree` + `update-ref`), not on the main history.
+  - So turn diffs, `alog log` stats and `alog why` blame are exactly as before, and step mode can be switched on and off freely.
+  - Read-only tools (Read, Grep, Glob, LS, WebFetch, WebSearch, TodoWrite…) and steps that changed nothing get no snapshot.
+  - Each step commit has a `step` note (with the git ref), and the turn note maps step to hash.
+  - References: `7.3`, `<session>:7.3`. The error says which steps have snapshots.
+- **Config gained `"snapshot": "turn" | "step"`** (default `turn`: per-step costs a few git calls per tool call). `configure()` in main applies it plus background extraction to every engine that handles agent events.
+- **Found and fixed in testing:** for a step target, the rewind warning listed effects from before the step (step commits aren't on the main history). It now stops at the step's own turn and keeps only its later steps.
+
 ---
 
 ## Progress
@@ -170,11 +191,21 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
   - Recorded: the prompt (API key redacted), the Write step, the reply as the summary, and the snapshot.
   - The heuristic extracted the decision from the `agent_message` text.
 
+
+### 2026-11-30: Step 6 (rewind, fork, effects, step snapshots) ✅ done and verified
+- New: `internal/effects`, `internal/engine/rewind.go` (step snapshots, `Rewind`, `OpenTurns`, `EffectsSince`), `cmd/alog/rewind.go` (`rewind`, `fork`), and shadow `SnapshotSide`, `Files`, `Restore`, `Export`, `Diff`, `Dirty`, `Head`, `ProjectGit`. Notes gained `effects`, `step_snapshots`, `step` / `tool`, `target` and `fork_of`, plus the kinds `rewind` and `step`.
+- **Verification:** `go vet` and `gofmt` clean. All tests pass: effects has 24 cases, flagged and not; engine adds effects on a turn, step snapshots (read-only and no-change steps skipped, main history unchanged, chaining), rewind plus undo (nested folders removed, ignored files kept), fork origin, and effects since a turn / a step; history adds step references.
+- **End-to-end in a scratch git repo:** a turn with 2 file steps and a `git push` showed `⚠ git push (step 3)`. `alog show 1.2` showed only that step's diff.
+  - Rewind to `1.1` (dry run, then real) warned about the push, saved the unsaved edit and deleted `lib/x.txt`.
+  - Rewind to the baseline restored a deleted file and removed a new one. The undo brought everything back, including the unsaved edit.
+  - `alog fork 1 ../try2` made a detached worktree at the right commit with the turn's changes uncommitted (`M app.txt`, `D gone.txt`, `?? new.txt`), and the fork's baseline shows `forked from …@f6267b7`.
 ---
 
 ## Known limits / open issues
 - Two agents editing the same folder at once can't be told apart with per-turn snapshots. Per-tool snapshots will fix this.
-- Irreversible side effects (`git push`, deploys, DB writes) are only recorded, not yet flagged.
+- Effects are flagged by command patterns: a custom deploy script or an unusual CLI isn't caught, and a flagged command may have failed (the flag doesn't check the result).
+- `alog rewind` restores files only. Databases, remotes and deploys stay as they are (it warns about the flagged ones). A rewind under `--force` while an agent works will confuse that agent's next snapshot.
+- `alog fork` in a git project adds a worktree to the user's repo (`git worktree remove` to clean up). If the old commit was garbage-collected, it falls back to a plain copy.
 - Secret redaction is pattern-based: unusual secret formats get through, and code that names a variable `token` or `password` can be over-redacted in the event log (the snapshot keeps the real file). Files with secrets that aren't gitignored (e.g. a committed `.env`) are still snapshotted as they are.
 - Extraction quality depends on the agent explaining itself. A turn that only narrates ("Now the views…") gives few or no decisions. `qwen3:8b` sometimes picks a nearby sentence as evidence, or calls a strong suggestion a choice.
 - Extraction reads the agent's words from the Claude Code transcript, or from `agent_message` events (Cursor). Agents under `alog run` give no text, so only MCP-logged decisions appear for them.
@@ -201,5 +232,5 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 3. ✅ `alog show <turn>`, `alog why <file>:<line>`
 4. ✅ Decision extraction (model plus a no-model fallback), hiding secrets
 5. ✅ `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
-6. ⏭ `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
-7. SQLite index and search, web timeline view
+6. ✅ `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
+7. ⏭ SQLite index and search, web timeline view

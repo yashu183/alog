@@ -282,3 +282,32 @@ func equal(a, b []int) bool {
 	}
 	return true
 }
+
+func TestResolveSteps(t *testing.T) {
+	p := newProject(t)
+	p.eng.StepSnapshots = true
+	p.send("s", event.Prompt, event.PromptPayload{Text: "edit"})
+	p.send("s", event.ToolCall, event.ToolPayload{Name: "Edit"})
+	p.write("app.go", "changed\n")
+	p.send("s", event.ToolResult, event.ToolPayload{Name: "Edit"})
+	p.send("s", event.ToolCall, event.ToolPayload{Name: "Bash"})
+	p.send("s", event.ToolResult, event.ToolPayload{Name: "Bash"})
+	p.send("s", event.TurnEnd, nil)
+
+	for _, ref := range []string{"1.1", "s:1.1"} {
+		e, n, err := history.Resolve(p.eng.Repo, ref)
+		if err != nil || n.Kind != record.Step || n.Step != 1 || len(e.Files) != 1 {
+			t.Errorf("Resolve(%q) = %+v %v", ref, n, err)
+		}
+	}
+	if _, _, err := history.Resolve(p.eng.Repo, "1.2"); err == nil || !strings.Contains(err.Error(), "steps with one: 1") {
+		t.Errorf("step without changes: %v", err)
+	}
+
+	_, n, _ := history.Resolve(p.eng.Repo, "1")
+	e, _, _ := history.Resolve(p.eng.Repo, "1")
+	turn, _ := history.Load(p.eng.Store, e, n)
+	if turn.Steps[0].Snapshot == "" || turn.Steps[1].Snapshot != "" {
+		t.Errorf("steps = %+v", turn.Steps)
+	}
+}

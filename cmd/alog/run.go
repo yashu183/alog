@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"alog/internal/config"
 	"alog/internal/engine"
 	"alog/internal/event"
 	"alog/internal/record"
@@ -53,7 +54,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	watchExtract(eng)
+	configure(eng)
 	name := *agent
 	if name == "" {
 		name = filepath.Base(command[0])
@@ -139,8 +140,15 @@ func watchTurns(eng *engine.Engine, poll, quiet time.Duration, done <-chan struc
 	}
 }
 
-// watchExtract starts background decision extraction when a turn ends.
-func watchExtract(eng *engine.Engine) {
+// configure applies the project's settings to an engine that will handle
+// agent events: step snapshots, and background decision extraction when a
+// turn ends. A broken config file is logged and the defaults are used.
+func configure(eng *engine.Engine) {
+	cfg, err := config.Load(eng.Store.Dir())
+	if err != nil {
+		eng.LogError(err)
+	}
+	eng.StepSnapshots = cfg.Snapshot == config.SnapshotStep
 	eng.OnTurnEnd = func(hash string, _ record.Note) { startExtract(eng, hash) }
 }
 

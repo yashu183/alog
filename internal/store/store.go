@@ -103,7 +103,8 @@ func (s Store) Sessions() ([]SessionState, error) {
 	return out, nil
 }
 
-func safeName(s string) string {
+// SafeName makes s usable as a file name (and a git ref component).
+func SafeName(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
@@ -120,7 +121,7 @@ func safeName(s string) string {
 }
 
 func (s Store) sessionPath(id string) string {
-	return filepath.Join(s.SessionsDir(), safeName(id)+".json")
+	return filepath.Join(s.SessionsDir(), SafeName(id)+".json")
 }
 
 // LoadSession returns the saved state, or a fresh one for a new session.
@@ -159,7 +160,7 @@ func (s Store) AppendEvent(ev event.Event) error {
 	if err != nil {
 		return err
 	}
-	p := filepath.Join(s.EventsDir(), safeName(ev.Session)+".jsonl")
+	p := filepath.Join(s.EventsDir(), SafeName(ev.Session)+".jsonl")
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
@@ -172,7 +173,7 @@ func (s Store) AppendEvent(ev event.Event) error {
 // ReadEvents returns a session's events in the order they were recorded.
 // Unreadable lines are skipped; a session with no log gives no events.
 func (s Store) ReadEvents(session string) ([]event.Event, error) {
-	f, err := os.Open(filepath.Join(s.EventsDir(), safeName(session)+".jsonl"))
+	f, err := os.Open(filepath.Join(s.EventsDir(), SafeName(session)+".jsonl"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

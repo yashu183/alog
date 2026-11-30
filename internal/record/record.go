@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"alog/internal/effects"
 	"alog/internal/event"
 )
 
@@ -24,6 +25,8 @@ const (
 	Baseline Kind = "baseline" // state of the project when alog was initialised
 	Turn     Kind = "turn"     // changes made during one agent turn
 	Gap      Kind = "gap"      // changes made between agent turns (human or untracked tool)
+	Rewind   Kind = "rewind"   // files put back as they were at an earlier snapshot
+	Step     Kind = "step"     // one tool call's changes (snapshot = "step"), on a side ref
 )
 
 // GitRef is where the project's own git repo stood: its branch and HEAD commit.
@@ -50,4 +53,16 @@ type Note struct {
 	// Extracted names what last ran decision extraction on this turn
 	// ("model:qwen3:8b", "heuristic"), so it isn't repeated needlessly.
 	Extracted string `json:"extracted,omitempty"`
+	// Effects are tool calls that reached outside the project (push, deploy…):
+	// restoring files can't undo them.
+	Effects []effects.Effect `json:"effects,omitempty"`
+	// StepSnapshots maps step numbers to their snapshots (snapshot = "step").
+	StepSnapshots map[int]string `json:"step_snapshots,omitempty"`
+	// Step and Tool describe a step snapshot.
+	Step int    `json:"step,omitempty"`
+	Tool string `json:"tool,omitempty"`
+	// Target is the snapshot a rewind restored.
+	Target string `json:"target,omitempty"`
+	// ForkOf names where a forked project came from: "<project dir>@<snapshot>".
+	ForkOf string `json:"fork_of,omitempty"`
 }

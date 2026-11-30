@@ -68,8 +68,16 @@ func header(p painter, e shadow.Entry, n record.Note) string {
 	case record.Gap:
 		return p.bold("◇ ") + hash + p.bold(" · outside agent turns · "+ts)
 	case record.Baseline:
-		return p.bold("○ ") + hash + p.bold(" · baseline · "+ts) +
+		title := " · baseline · "
+		if n.ForkOf != "" {
+			title = " · baseline (forked from " + n.ForkOf + ") · "
+		}
+		return p.bold("○ ") + hash + p.bold(title+ts) +
 			p.dim(fmt.Sprintf(" · %d %s", len(e.Files), plural(len(e.Files), "file", "files")))
+	case record.Rewind:
+		return p.bold("↺ ") + hash + p.bold(" · rewound to "+short(n.Target, 7)+" · "+ts)
+	case record.Step:
+		return p.bold("▸ ") + hash + p.bold(fmt.Sprintf(" · turn %d step %d · %s · %s · %s", n.Turn, n.Step, n.Tool, ts, n.Agent))
 	default:
 		return p.bold("· ") + hash + p.bold(" · "+ts)
 	}
@@ -97,6 +105,9 @@ func turnLines(w io.Writer, p painter, prefix string, n record.Note, decisions [
 	}
 	if len(n.Decisions) == 0 && n.Summary != "" {
 		fmt.Fprintf(w, "%s  %s\n", prefix, p.dim("↳ "+engine.Truncate(engine.FirstLine(n.Summary), 100)))
+	}
+	for _, fx := range n.Effects {
+		fmt.Fprintf(w, "%s  %s\n", prefix, p.red(engine.Truncate(fmt.Sprintf("⚠ %s (step %d): %s", fx.Label, fx.Step, fx.Detail), 110)))
 	}
 	if moved := headMove(n); moved != "" {
 		fmt.Fprintf(w, "%s  %s\n", prefix, p.yellow(moved))
@@ -179,3 +190,14 @@ func short(s string, n int) string {
 	}
 	return s[:n]
 }
+
+// Colors colours text for commands that print their own output.
+type Colors struct{ p painter }
+
+// Painter returns Colors, or plain text when color is false.
+func Painter(color bool) Colors { return Colors{p: painter{on: color}} }
+
+func (c Colors) Green(s string) string  { return c.p.green(s) }
+func (c Colors) Yellow(s string) string { return c.p.yellow(s) }
+func (c Colors) Red(s string) string    { return c.p.red(s) }
+func (c Colors) Dim(s string) string    { return c.p.dim(s) }

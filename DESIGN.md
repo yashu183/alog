@@ -125,6 +125,29 @@ So plain `git --git-dir=.alog/repo log` is readable without alog.
 Safety settings on every shadow git call: inherited `GIT_*` env vars removed, commit signing off,
 hooks disabled, `--cleanup=verbatim` (so prompt lines starting with `#` survive), and the commit identity is set on every call.
 
+## Rewind, fork and step snapshots
+
+- **Effects.** Each `tool_call` is checked against patterns for actions that reach outside the project:
+  git push or history rewrites, publishing, PRs, deploys, cloud writes, database writes, remote HTTP writes,
+  deletes outside the project, system installs, and any MCP tool except alog's own.
+  Matches are stored on the turn (`effects`), shown in `log` / `show`, and listed before a rewind.
+- **`alog rewind <ref>`** (under the lock):
+  1. Snapshot unrecorded changes as a gap commit, so the rewind can itself be rewound.
+  2. `checkout <target> -- .` in the shadow repo, then delete files the current snapshot has and the target lacks
+     (empty folders too).
+  3. Commit a `rewind` snapshot (note `target`).
+  - Ignored files and the project's `.git` are never touched. If the project's HEAD differs from then, alog
+    only says so.
+  - It refuses while a session has an open turn, unless `--force` is given.
+- **`alog fork <ref> <dir>`**: in a git project whose commit from then still exists, a detached
+  `git worktree` at that commit with the snapshot's files exported on top. Files the snapshot lacks are removed.
+  Otherwise it's a plain export. The fork gets its own alog with a baseline note `fork_of: "<dir>@<hash>"`.
+- **`"snapshot": "step"`**: after each `tool_result` (except read-only tools), `git add --all`, `write-tree`, and if the
+  tree changed, `commit-tree` chained after the previous step (or the turn's start). It's kept on
+  `refs/alog/steps/<session>/<turn>`, so the main history, turn diffs and blame are unchanged.
+  The turn's note maps step → snapshot (`step_snapshots`), and each step commit has a `step` note.
+  `7.3` / `<session>:7.3` resolve to it.
+
 ## Storage layout
 
 ```
@@ -172,7 +195,7 @@ text sent to the model is redacted too. Snapshots hold the files as they are, so
 ## Known limits (v0)
 
 - **Two agents editing the same folder at once.** Per-turn snapshots can't separate them. Per-tool snapshots will fix this.
-- **Irreversible side effects** (`git push`, deploys, database writes) are only recorded. They'll be flagged by tool and command patterns so `rewind` can warn.
+- **Irreversible side effects** are flagged by command patterns, so unusual commands (a custom deploy script) aren't caught.
 - **Secrets** are found by pattern, so unusual formats can get through. Files are snapshotted as they are.
 - **Nested git repos** in the project are stored as gitlinks, not their contents.
 - **File locking is Unix only** for now.
@@ -184,5 +207,5 @@ text sent to the model is redacted too. Snapshots hold the files as they are, so
 3. ✅ **`alog show [ref]`** (prompt, decisions, summary, steps rebuilt from events, git, diff) and **`alog why <file>[:line[-end]]`** (blame on the shadow repo against the file on disk, grouped by snapshot, then the note)
 4. ✅ **Decision extraction** (`alog extract`, background after each turn, local model with exact-sentence evidence, heuristic fallback) and **hiding secrets** before anything is stored
 5. ✅ **`alog run -- <cmd>`** wrapper for any agent, **Cursor adapter**, **MCP `log_decision` server** (`alog mcp`)
-6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
+6. ✅ **`alog rewind`** (saved first, undoable) / **`alog fork`** (git worktree + snapshot), **flags for actions outside the project**, the **`"snapshot": "step"`** setting with `turn.step` references
 7. SQLite index and search, web timeline view

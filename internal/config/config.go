@@ -22,8 +22,17 @@ const (
 
 // Config is alog's per-project settings.
 type Config struct {
-	Extract Extract `json:"extract"`
+	// Snapshot is "turn" (one snapshot per agent turn) or "step" (also one
+	// after every tool call that may change files).
+	Snapshot string  `json:"snapshot"`
+	Extract  Extract `json:"extract"`
 }
+
+// Snapshot settings.
+const (
+	SnapshotTurn = "turn"
+	SnapshotStep = "step"
+)
 
 // Extract controls decision extraction after each turn.
 type Extract struct {
@@ -40,7 +49,7 @@ type Extract struct {
 
 // Default is used for anything the file doesn't set.
 func Default() Config {
-	return Config{Extract: Extract{
+	return Config{Snapshot: SnapshotTurn, Extract: Extract{
 		Provider:       ProviderAuto,
 		Model:          "qwen3:8b",
 		URL:            "http://localhost:11434",
@@ -62,6 +71,13 @@ func Load(dir string) (Config, error) {
 	}
 	if err := json.Unmarshal(data, &c); err != nil {
 		return Default(), fmt.Errorf("%s: %w", FileName, err)
+	}
+	switch c.Snapshot {
+	case SnapshotTurn, SnapshotStep:
+	case "":
+		c.Snapshot = SnapshotTurn
+	default:
+		return c, fmt.Errorf("%s: unknown snapshot setting %q (want turn or step)", FileName, c.Snapshot)
 	}
 	switch c.Extract.Provider {
 	case ProviderAuto, ProviderOllama, ProviderHeuristic, ProviderOff:

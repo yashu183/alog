@@ -90,12 +90,17 @@ func ProjectHead(dir string) (branch, head string) {
 // run executes git against the shadow repo. It returns stdout, the exit code and
 // an error for any non-zero exit.
 func (r Repo) run(stdin io.Reader, args ...string) (string, int, error) {
+	return r.runEnv(nil, stdin, args...)
+}
+
+// runEnv is run with extra environment variables.
+func (r Repo) runEnv(env []string, stdin io.Reader, args ...string) (string, int, error) {
 	full := []string{"--git-dir=" + r.GitDir, "--work-tree=" + r.WorkTree}
 	full = append(full, safetyConfig...)
 	full = append(full, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = r.WorkTree
-	cmd.Env = cleanEnv()
+	cmd.Env = append(cleanEnv(), env...)
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -358,4 +363,167 @@ func (r Repo) Fingerprint() (string, error) {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Head returns the current snapshot commit.
+func (r Repo) Head() (string, error) {
+	out, _, err := r.run(nil, "rev-parse", "--verify", "HEAD")
+	return strings.TrimSpace(out), err
+}
+
+// SnapshotSide stages the work tree and, if its tree differs from parent's,
+// commits it with parent as its only parent, without moving HEAD. The commit
+// is kept alive by ref. It returns "" when nothing changed.
+func (r Repo) SnapshotSide(msg string, a Author, parent, ref string) (string, error) {
+	if _, _, err := r.run(nil, "add", "--all", "--", "."); err != nil {
+		return "", err
+	}
+	tree, _, err := r.run(nil, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	tree = strings.TrimSpace(tree)
+	parentTree, _, err := r.run(nil, "rev-parse", parent+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(parentTree) == tree {
+		return "", nil
+	}
+	args := append(identity(a), "commit-tree", tree, "-p", parent, "-F", "-")
+	out, _, err := r.run(strings.NewReader(msg), args...)
+	if err != nil {
+		return "", err
+	}
+	hash := strings.TrimSpace(out)
+	if _, _, err := r.run(nil, "update-ref", ref, hash); err != nil {
+		return "", err
+	}
+	return hash, nil
+}
+
+// Files lists the paths in a snapshot.
+func (r Repo) Files(hash string) ([]string, error) {
+	out, _, err := r.run(nil, "ls-tree", "-r", "-z", "--name-only", hash)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
+}
+
+// Restore makes the work tree's tracked files match the snapshot hash: files
+// it has are written back, files it lacks (but the current snapshot has) are
+// deleted. Ignored files are never touched. Take a snapshot first, so the
+// current state is saved. It returns the paths written and deleted.
+func (r Repo) Restore(hash string) (written, deleted []string, err error) {
+	want, err := r.Files(hash)
+	if err != nil {
+		return nil, nil, err
+	}
+	have, err := r.Files("HEAD")
+	if err != nil {
+		return nil, nil, err
+	}
+	keep := map[string]bool{}
+	for _, f := range want {
+		keep[f] = true
+	}
+	for _, f := range have {
+		if !keep[f] {
+			deleted = append(deleted, f)
+		}
+	}
+	changed, _, err := r.run(nil, "diff", "--name-only", "-z", "--no-renames", "HEAD", hash)
+	if err != nil {
+		return nil, nil, err
+	}
+	gone := map[string]bool{}
+	for _, f := range deleted {
+		gone[f] = true
+	}
+	for _, f := range strings.Split(changed, "\x00") {
+		if f != "" && !gone[f] {
+			written = append(written, f)
+		}
+	}
+
+	if len(want) > 0 {
+		if _, _, err := r.run(nil, "checkout", hash, "--", "."); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, f := range deleted {
+		p := filepath.Join(r.WorkTree, filepath.FromSlash(f))
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return written, deleted, err
+		}
+		removeEmptyParents(filepath.Dir(p), r.WorkTree)
+	}
+	return written, deleted, nil
+}
+
+// removeEmptyParents deletes now-empty directories up to (not including) root.
+func removeEmptyParents(dir, root string) {
+	root = filepath.Clean(root)
+	for dir = filepath.Clean(dir); dir != root && strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil { // fails when not empty
+			return
+		}
+	}
+}
+
+// Export writes the files of snapshot hash into dir, which must exist.
+func (r Repo) Export(hash, dir string) error {
+	tmp := Repo{GitDir: r.GitDir, WorkTree: dir}
+	// A throwaway index, so the shadow repo's own index isn't touched.
+	idx, err := os.CreateTemp("", "alog-index-*")
+	if err != nil {
+		return err
+	}
+	idx.Close()
+	os.Remove(idx.Name())
+	defer os.Remove(idx.Name())
+	_, _, err = tmp.runEnv([]string{"GIT_INDEX_FILE=" + idx.Name()}, nil, "checkout", hash, "--", ".")
+	return err
+}
+
+// Dirty reports whether the work tree has changes since the last snapshot.
+func (r Repo) Dirty() (bool, error) {
+	out, _, err := r.run(nil, "status", "--porcelain", "--untracked-files=all")
+	return strings.TrimSpace(out) != "", err
+}
+
+// Diff lists the files that differ between two snapshots, with a status
+// letter each (A added, M modified, D deleted, going from → to).
+func (r Repo) Diff(from, to string) ([][2]string, error) {
+	out, _, err := r.run(nil, "diff", "--name-status", "-z", "--no-renames", from, to)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
+	var res [][2]string
+	for i := 0; i+1 < len(parts); i += 2 {
+		res = append(res, [2]string{parts[i], parts[i+1]})
+	}
+	return res, nil
+}
+
+// ProjectGit runs git in the project's own repo (not the shadow repo), with
+// inherited GIT_* variables removed.
+func ProjectGit(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = cleanEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("git %s: %w: %s", firstNonFlag(args), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
 }

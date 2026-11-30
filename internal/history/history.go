@@ -33,6 +33,9 @@ type Step struct {
 	Detail string    `json:"detail,omitempty"` // file, command or query the tool acted on
 	Error  string    `json:"error,omitempty"`
 	At     time.Time `json:"at"`
+	// Snapshot is the step's own snapshot, when step snapshots are on and the
+	// step changed files.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // ErrNoTurns means nothing has been recorded yet.
@@ -44,8 +47,27 @@ var ErrNoTurns = errors.New("no agent turns recorded yet")
 //	"7"           turn 7 of the most recent session
 //	"a1b2:7"      turn 7 of the session whose id starts with "a1b2"
 //	"3f2a1b9"     a snapshot hash (any kind: turn, gap or baseline)
+//	"7.3", "a1b2:7.3"  step 3 of that turn (needs "snapshot": "step")
 func Resolve(repo shadow.Repo, ref string) (shadow.Entry, record.Note, error) {
 	ref = strings.TrimSpace(ref)
+	if turnRef, stepNum, ok := splitStep(ref); ok {
+		_, n, err := Resolve(repo, turnRef)
+		if err != nil {
+			return shadow.Entry{}, record.Note{}, err
+		}
+		hash, ok := n.StepSnapshots[stepNum]
+		if !ok {
+			if len(n.StepSnapshots) == 0 {
+				return shadow.Entry{}, record.Note{}, fmt.Errorf("turn %s has no step snapshots (set \"snapshot\": \"step\" in .alog/config.json)", turnRef)
+			}
+			return shadow.Entry{}, record.Note{}, fmt.Errorf("step %d of turn %s changed no files, so it has no snapshot (steps with one: %s)", stepNum, turnRef, stepList(n.StepSnapshots))
+		}
+		e, err := repo.Entry(hash)
+		if err != nil {
+			return shadow.Entry{}, record.Note{}, err
+		}
+		return e, record.Parse(e.Note), nil
+	}
 	if strings.HasPrefix(ref, "-") {
 		return shadow.Entry{}, record.Note{}, fmt.Errorf("invalid reference %q", ref)
 	}
@@ -105,6 +127,37 @@ func Resolve(repo shadow.Repo, ref string) (shadow.Entry, record.Note, error) {
 	return e, record.Parse(e.Note), nil
 }
 
+// splitStep splits "7.3" or "a1b2:7.3" into the turn ref and the step.
+func splitStep(ref string) (string, int, bool) {
+	i := strings.LastIndex(ref, ".")
+	if i < 0 {
+		return "", 0, false
+	}
+	turn, step := ref[:i], ref[i+1:]
+	num := turn
+	if j := strings.LastIndex(turn, ":"); j >= 0 {
+		num = turn[j+1:]
+	}
+	if !isDigits(num) || !isDigits(step) {
+		return "", 0, false
+	}
+	n, _ := strconv.Atoi(step)
+	return turn, n, true
+}
+
+func stepList(m map[int]string) string {
+	nums := make([]int, 0, len(m))
+	for n := range m {
+		nums = append(nums, n)
+	}
+	sort.Ints(nums)
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
+}
+
 func findTurn(entries []shadow.Entry, turn int, sessionMatch func(string) bool, ref string) (shadow.Entry, record.Note, error) {
 	var found []int
 	sessions := map[string]bool{}
@@ -149,6 +202,9 @@ func Load(st store.Store, e shadow.Entry, n record.Note) (Turn, error) {
 		return t, nil
 	}
 	steps, err := Steps(st, n.Session, n.Turn)
+	for i := range steps {
+		steps[i].Snapshot = n.StepSnapshots[steps[i].N]
+	}
 	t.Steps = steps
 	return t, err
 }

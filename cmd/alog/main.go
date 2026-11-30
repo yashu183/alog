@@ -34,7 +34,8 @@ Usage:
   alog show [ref] [--stat] [--json]
                              one snapshot in full: prompt, decisions, steps, diff
                              ref: snapshot hash (from alog log), turn number in the
-                             latest session, <session>:<turn>, or empty for the latest turn
+                             latest session, <session>:<turn>, <turn>.<step> (step
+                             snapshots), or empty for the latest turn
   alog why <file>[:line[-end]] [--json]
                              which turn, prompt and decision produced these lines;
                              with no line, every snapshot that touched the file
@@ -43,6 +44,11 @@ Usage:
                              (local model via Ollama, or a heuristic without one).
                              Runs in the background after every turn by default;
                              settings are in .alog/config.json
+  alog rewind <ref> [--dry-run] [--yes] [--force]
+                             put the files back as they were at a snapshot (saves the
+                             current state first, warns about pushes/deploys since)
+  alog fork <ref> <new-dir> [--no-git]
+                             new working copy at a snapshot, to try another path
   alog event [--dir D]       read agent events (JSON, one or more) from stdin
 
   alog run [--agent NAME] [--quiet 10s] -- <command> [args...]
@@ -81,6 +87,10 @@ func main() {
 		err = cmdExtract(os.Args[2:])
 	case "run":
 		err = cmdRun(os.Args[2:])
+	case "rewind":
+		err = cmdRewind(os.Args[2:])
+	case "fork":
+		err = cmdFork(os.Args[2:])
 	case "mcp":
 		err = cmdMCP(os.Args[2:])
 	case "hook":
@@ -171,7 +181,7 @@ func handle(ev event.Event, dir string) error {
 	if err != nil {
 		return err
 	}
-	watchExtract(eng)
+	configure(eng)
 	if err := eng.Handle(ev); err != nil {
 		eng.LogError(err)
 		return err

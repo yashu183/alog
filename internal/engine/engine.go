@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"alog/internal/config"
+	"alog/internal/effects"
 	"alog/internal/event"
 	"alog/internal/record"
 	"alog/internal/redact"
@@ -26,6 +27,9 @@ type Engine struct {
 	// OnTurnEnd, if set, is called after a turn is snapshotted, with the
 	// snapshot's hash and its record. It runs while the project lock is held.
 	OnTurnEnd func(hash string, n record.Note)
+	// StepSnapshots snapshots after every tool call that may change files
+	// (config "snapshot": "step"), on a side ref per turn.
+	StepSnapshots bool
 }
 
 var (
@@ -42,7 +46,11 @@ Alog-Kind: gap
 `
 
 // Init sets up alog in root and records a baseline snapshot. Safe to run twice.
-func Init(root string) (*Engine, error) {
+func Init(root string) (*Engine, error) { return InitFork(root, "") }
+
+// InitFork is Init for a project created by `alog fork`: the baseline records
+// where it came from ("<project dir>@<snapshot>").
+func InitFork(root, forkOf string) (*Engine, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -65,7 +73,10 @@ func Init(root string) (*Engine, error) {
 	e := &Engine{Store: st, Repo: repo, Now: time.Now}
 	if !repo.HasHead() {
 		msg := "alog baseline\n\nSnapshot of the project when alog was initialised.\n\nAlog-Kind: baseline\n"
-		note := record.Note{Kind: record.Baseline, EndedAt: e.Now().UTC(), GitAfter: e.gitRef()}
+		if forkOf != "" {
+			msg = "alog baseline (fork)\n\nForked from " + forkOf + ".\n\nAlog-Kind: baseline\nAlog-Fork-Of: " + oneLine(forkOf) + "\n"
+		}
+		note := record.Note{Kind: record.Baseline, EndedAt: e.Now().UTC(), GitAfter: e.gitRef(), ForkOf: forkOf}
 		if _, err := e.commit(msg, alogAuthor, true, note); err != nil {
 			return nil, err
 		}
@@ -136,10 +147,21 @@ func (e *Engine) Handle(ev event.Event) error {
 		if ev.Step == 0 {
 			ev.Step = s.Step
 		}
+		if fx, ok := effects.Classify(t.Name, t.Input); ok {
+			fx.Step = ev.Step
+			s.Current.Effects = append(s.Current.Effects, fx)
+		}
 
 	case event.ToolResult:
 		if ev.Step == 0 {
 			ev.Step = s.Step
+		}
+		if e.StepSnapshots && s.Open {
+			var t event.ToolPayload
+			_ = json.Unmarshal(ev.Payload, &t)
+			if !readOnlyTools[strings.ToLower(t.Name)] {
+				snapErr = e.stepSnapshot(s, ev.Step, t.Name, ev.TS)
+			}
 		}
 
 	case event.Decision:

@@ -64,6 +64,9 @@ func RenderShow(w io.Writer, t history.Turn, patch string, opts Options) {
 					mark = p.red("✗")
 				}
 				line := fmt.Sprintf("  %3d %s %-10s %s", s.N, mark, s.Tool, s.Detail)
+				if s.Snapshot != "" {
+					line += "  " + p.yellow("@"+short(s.Snapshot, 7))
+				}
 				fmt.Fprintln(w, strings.TrimRight(line, " "))
 				if s.Error != "" {
 					fmt.Fprintf(w, "        %s\n", p.red(engine.Truncate(s.Error, 100)))
@@ -72,6 +75,13 @@ func RenderShow(w io.Writer, t history.Turn, patch string, opts Options) {
 		} else if len(n.Tools) > 0 {
 			section("Tools")
 			fmt.Fprintln(w, "  "+toolCounts(n.Tools))
+		}
+
+		if len(n.Effects) > 0 {
+			section("Reached outside the project " + p.dim("(restoring files can't undo these)"))
+			for _, fx := range n.Effects {
+				fmt.Fprintf(w, "  %s %s\n", p.red(fmt.Sprintf("⚠ step %d · %s:", fx.Step, fx.Label)), fx.Detail)
+			}
 		}
 
 		if n.GitBefore != nil || n.GitAfter != nil {
@@ -92,6 +102,13 @@ func RenderShow(w io.Writer, t history.Turn, patch string, opts Options) {
 		fmt.Fprintln(w, "\n"+p.dim("Changed between agent turns: by you, another tool, or an agent alog isn't tracking."))
 	case record.Baseline:
 		fmt.Fprintln(w, "\n"+p.dim("The project as it was when alog started tracking it."))
+		if n.ForkOf != "" {
+			fmt.Fprintln(w, p.dim("Forked from "+n.ForkOf+"."))
+		}
+	case record.Rewind:
+		fmt.Fprintln(w, "\n"+p.dim("Files put back as they were at snapshot "+n.Target+"."))
+	case record.Step:
+		fmt.Fprintln(w, "\n"+p.dim(fmt.Sprintf("The files right after step %d (%s) of turn %d. Diff is against the previous step.", n.Step, n.Tool, n.Turn)))
 	}
 
 	section(fmt.Sprintf("Files (%d)", len(e.Files)))

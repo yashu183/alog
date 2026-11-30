@@ -66,6 +66,22 @@ alog why src/auth.js:10-20   # a range, grouped by the turn that wrote each part
 alog why src/auth.js         # every snapshot that touched the file
 ```
 
+## Go back, or branch off
+
+```bash
+alog rewind 7 --dry-run      # what would change, and what can't be undone (pushes, deploys…)
+alog rewind 7                # put the files back as they were after turn 7
+alog rewind <hash>           # undo a rewind: it prints the hash to go back to
+alog fork 7 ../try-redis     # a new working copy at turn 7 (a git worktree in git projects)
+```
+
+`rewind` saves the current state first and never touches your `.git` or ignored files. It refuses
+while an agent turn is open (`--force` to override). Calls that reach outside the project are flagged
+in `log` and `show` (`⚠ git push`, `deploy`, `database write`, external MCP tools…).
+
+For finer steps, set `"snapshot": "step"` in `.alog/config.json`: every tool call that changes files
+gets its own snapshot, reachable as `alog show 7.3` / `alog rewind 7.3`.
+
 ## Decisions, inferred automatically
 
 After each turn, alog asks a local model what the agent decided, using the agent's own words.
