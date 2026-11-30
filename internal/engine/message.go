@@ -70,6 +70,14 @@ func turnMessage(n record.Note) string {
 	fmt.Fprintf(&b, "Alog-Agent: %s\n", oneLine(n.Agent))
 	fmt.Fprintf(&b, "Alog-Session: %s\n", oneLine(n.Session))
 	fmt.Fprintf(&b, "Alog-Turn: %d\n", n.Turn)
+	if g := n.GitAfter; g != nil {
+		if g.Branch != "" {
+			fmt.Fprintf(&b, "Alog-Git-Branch: %s\n", g.Branch)
+		}
+		if g.Head != "" {
+			fmt.Fprintf(&b, "Alog-Git-Head: %s\n", g.Head)
+		}
+	}
 	return b.String()
 }
 

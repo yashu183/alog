@@ -235,6 +235,59 @@ func TestShadowRepoIgnoresAlogDirAndRespectsGitignore(t *testing.T) {
 	}
 }
 
+func TestTurnRecordsProjectGit(t *testing.T) {
+	requireGit(t)
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "main")
+	writeFile(t, dir, "a.txt", "a\n")
+	git("add", "a.txt")
+	git("commit", "-q", "-m", "first")
+	before := git("rev-parse", "HEAD")
+
+	eng, err := engine.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, dir: dir, eng: eng}
+	h.send(event.Prompt, event.PromptPayload{Text: "commit the change"})
+	writeFile(t, dir, "a.txt", "b\n")
+	git("commit", "-q", "-am", "agent commit")
+	after := git("rev-parse", "HEAD")
+	h.send(event.TurnEnd, nil)
+
+	_, notes := h.log()
+	n := notes[0]
+	if n.GitBefore == nil || n.GitBefore.Branch != "main" || n.GitBefore.Head != before {
+		t.Errorf("git_before = %+v, want main@%s", n.GitBefore, before)
+	}
+	if n.GitAfter == nil || n.GitAfter.Head != after {
+		t.Errorf("git_after = %+v, want %s", n.GitAfter, after)
+	}
+	if notes[len(notes)-1].GitAfter == nil {
+		t.Error("baseline has no git ref")
+	}
+}
+
+func TestNoGitRefOutsideGit(t *testing.T) {
+	h := newHarness(t) // temp dir, not a git repo
+	h.send(event.Prompt, event.PromptPayload{Text: "x"})
+	h.send(event.TurnEnd, nil)
+	_, notes := h.log()
+	if notes[0].GitBefore != nil || notes[0].GitAfter != nil {
+		t.Errorf("unexpected git refs: %+v %+v", notes[0].GitBefore, notes[0].GitAfter)
+	}
+}
+
 func TestOpenOutsideProject(t *testing.T) {
 	_, err := engine.Open(t.TempDir())
 	if !errors.Is(err, store.ErrNotInitialized) {

@@ -53,8 +53,10 @@ type PromptPayload struct {
 // ToolPayload is the payload of tool_call and tool_result events.
 type ToolPayload struct {
 	Name   string          `json:"name"`
+	ID     string          `json:"id,omitempty"` // agent's id for this call, pairs call with result
 	Input  json.RawMessage `json:"input,omitempty"`
 	Output json.RawMessage `json:"output,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // TurnEndPayload is the payload of turn_end events.

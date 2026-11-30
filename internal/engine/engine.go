@@ -57,7 +57,7 @@ func Init(root string) (*Engine, error) {
 	e := &Engine{Store: st, Repo: repo, Now: time.Now}
 	if !repo.HasHead() {
 		msg := "alog baseline\n\nSnapshot of the project when alog was initialised.\n\nAlog-Kind: baseline\n"
-		note := record.Note{Kind: record.Baseline, EndedAt: e.Now().UTC()}
+		note := record.Note{Kind: record.Baseline, EndedAt: e.Now().UTC(), GitAfter: e.gitRef()}
 		if _, err := e.commit(msg, alogAuthor, true, note); err != nil {
 			return nil, err
 		}
@@ -171,7 +171,8 @@ func (e *Engine) LogError(err error) { e.Store.LogError(err) }
 // startTurn records anything changed since the last snapshot as a gap commit,
 // then opens a new turn.
 func (e *Engine) startTurn(s *store.SessionState, prompt string, ts time.Time) error {
-	_, err := e.commit(gapMessage, gapAuthor, false, record.Note{Kind: record.Gap, EndedAt: ts})
+	ref := e.gitRef()
+	_, err := e.commit(gapMessage, gapAuthor, false, record.Note{Kind: record.Gap, EndedAt: ts, GitAfter: ref})
 	s.Turn++
 	s.Open = true
 	s.Step = 0
@@ -182,8 +183,18 @@ func (e *Engine) startTurn(s *store.SessionState, prompt string, ts time.Time) e
 		Turn:      s.Turn,
 		Prompt:    prompt,
 		StartedAt: ts,
+		GitBefore: ref,
 	}
 	return err
+}
+
+// gitRef reports where the project's own git repo stands, or nil outside git.
+func (e *Engine) gitRef() *record.GitRef {
+	branch, head := shadow.ProjectHead(e.Store.Root)
+	if branch == "" && head == "" {
+		return nil
+	}
+	return &record.GitRef{Branch: branch, Head: head}
 }
 
 // endTurn snapshots the work tree as the agent's turn. A turn is committed even
@@ -192,6 +203,7 @@ func (e *Engine) endTurn(s *store.SessionState, summary string, ts time.Time) er
 	n := s.Current
 	n.Summary = summary
 	n.EndedAt = ts
+	n.GitAfter = e.gitRef()
 	hash, err := e.commit(turnMessage(n), agentAuthor(s.Agent), true, n)
 	s.Open = false
 	s.LastCommit = hash

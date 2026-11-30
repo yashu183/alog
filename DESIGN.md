@@ -137,7 +137,7 @@ In order of preference:
 ## Roadmap
 
 1. ✅ **Core:** event format, shadow repo, per-turn commits with the prompt, git notes, `init` / `event` / `log`
-2. Claude Code adapter (`alog hook claude-code`, plus a settings snippet)
+2. ✅ **Claude Code adapter:** `alog install claude-code` / `alog hook claude-code`; each turn records the project's git branch and HEAD (`git_before` / `git_after`)
 3. `alog show <turn>`, `alog why <file>:<line>` (blame on the shadow repo, then the note)
 4. Decision extraction (model plus a no-model fallback), hiding secrets
 5. `alog run -- <cmd>` wrapper, Cursor adapter, MCP `log_decision` server

@@ -1,3 +1,4 @@
 /alog
 /dist/
 .alog/
+.claude/settings.local.json

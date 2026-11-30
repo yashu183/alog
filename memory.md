@@ -70,6 +70,19 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 **Decision:** link the two. Each turn records the project's branch and `HEAD` commit, so alog can say "turn 7 happened on `feature/x` at `a1b2c3d`", and later which turns ended up in which real commit. Planned for step 2.
 **Considered for later:** storing alog commits inside the project repo under `refs/alog/*` (shared storage, hidden from branches and normal pushes). Deferred: more complex, and it doesn't work for folders without git.
 
+### 2026-11-25: Step 2 decisions (Claude Code adapter + git link)
+
+- **Checked the adapter against the official hook docs** (code.claude.com/docs/en/hooks) instead of memory. Key facts: `Stop` carries `last_assistant_message`; tool output is in `tool_response`; there's a `tool_use_id`; stdout from `UserPromptSubmit` / `SessionStart` is **injected into the agent's context**; settings edits are picked up live.
+- **Hook mapping:** `SessionStart`→session_start, `UserPromptSubmit`→prompt, `PreToolUse`→tool_call, `PostToolUse` / `PostToolUseFailure`→tool_result, `Stop`→turn_end, `SessionEnd`→turn_end (closes a turn interrupted without a Stop). Other hooks are ignored.
+- **`alog hook` never prints to stdout and always exits 0.** Stdout would pollute the agent's context, and a failing hook could block the agent. Errors go to stderr and `.alog/errors.log`.
+- **The turn summary comes from `last_assistant_message`**, falling back to the last assistant text in the transcript (the transcript format isn't a stable API, so it's best effort).
+- **Tool input and output are clipped to 4 KB per event** (a preview plus the byte count). Snapshots already hold the real file contents; the event log shouldn't duplicate whole files.
+- **`alog install claude-code` writes `.claude/settings.local.json` by default**, not `settings.json`: the hook command holds this machine's path to alog, so it shouldn't be committed. `--shared` and `--global` are available. Install is idempotent, keeps all other settings and hooks, and refuses to touch invalid JSON.
+- **Backups (`.bak`) only for `--global`.** Inside a project, alog's own history already holds the previous settings file.
+- **Install writes the settings before the baseline snapshot**, so alog's own edit isn't shown as a change outside agent turns (a bug found in the end-to-end test, fixed).
+- **Git link:** each turn records `git_before` / `git_after` (the project's branch and HEAD). `alog log` shows `main@a1b2c3d`, plus `⎇ HEAD moved X → Y` when the agent committed or switched branch. Gap and baseline commits record it too. Also added to the commit trailers (`Alog-Git-Branch`, `Alog-Git-Head`).
+- **alog is installed at `~/go/bin/alog`** (`go install ./cmd/alog`) and hooked into *this* repo, so alog now records its own development. After code changes, re-run `go install ./cmd/alog` so the hooks use the new build.
+
 ---
 
 ## Progress
@@ -82,6 +95,12 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Verification:** `go vet` clean, `gofmt` clean, 7 tests passing (turn lifecycle, gap attribution, turns with no changes, late decisions, an unfinished turn closed by a new prompt, `.gitignore` respected and `.alog/` excluded, invalid events rejected). An end-to-end demo with two agents (claude-code, cursor) produced the expected history.
 - **Bug found in the demo and fixed:** alog's own `.alog/` addition to `.gitignore` showed up as a gap commit. It now runs before the baseline snapshot.
 
+### 2026-11-25: Step 2 (Claude Code adapter + git link) ✅ done and verified
+- New: `internal/adapter/claudecode` (translating hook input, reading the transcript fallback, install/uninstall), and the commands `alog hook`, `alog install`, `alog uninstall`.
+- **Verification:** `go vet` and `gofmt` clean; 15 tests passing (6 adapter, 9 engine), covering hook translation, clipping, the transcript fallback, install that keeps the user's own hooks and settings, idempotent reinstall, uninstall, invalid JSON refused, path quoting, and git before/after with an agent commit.
+- An end-to-end simulated Claude Code session in a scratch repo produced the expected log, including `⎇ HEAD moved`. `UserPromptSubmit` printed nothing to stdout; garbage input exited 0 with a stderr message.
+- Installed into this repo (`.claude/settings.local.json`, now in `.gitignore`).
+
 ---
 
 ## Known limits / open issues
@@ -91,14 +110,16 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - File locking is Unix only; Windows is a TODO.
 - Nested git repos inside a project are stored as gitlinks, not their contents.
 - Go module path is a placeholder `alog`; rename it when publishing.
-- This folder isn't a git repo yet; nothing has been committed.
+- `alog install` rewrites the settings JSON with keys sorted alphabetically (Go maps), so the user's key order isn't preserved. Content is preserved.
+- Subagent tool calls (Claude Code `Task`) are counted in the parent turn; they aren't recorded as separate steps yet.
+- Hooks must be reinstalled (or `go install` re-run) if the alog binary moves.
 
 ---
 
 ## Next steps (roadmap)
 1. ✅ Core: event format, hidden repo, per-turn commits, notes, `init` / `event` / `log`
-2. ⏭ Claude Code adapter (`alog hook claude-code` plus a settings snippet), record the project's git branch and `HEAD` on each turn, then use alog on this repo itself
-3. `alog show <turn>`, `alog why <file>:<line>`
+2. ✅ Claude Code adapter (`alog hook` / `install` / `uninstall`), the project's git branch and `HEAD` recorded on each turn, alog used on this repo itself
+3. ⏭ `alog show <turn>`, `alog why <file>:<line>`
 4. Decision extraction (model plus a no-model fallback), hiding secrets
 5. `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
 6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting

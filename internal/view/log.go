@@ -47,7 +47,7 @@ func RenderLog(w io.Writer, entries []shadow.Entry, opts Options) {
 
 		switch n.Kind {
 		case record.Turn:
-			fmt.Fprintln(w, p.bold(fmt.Sprintf("◆ turn %d · %s · %s · %s", n.Turn, ts, n.Agent, short(n.Session, 12))))
+			fmt.Fprintln(w, p.bold(fmt.Sprintf("◆ turn %d · %s · %s · %s", n.Turn, ts, n.Agent, short(n.Session, 12)))+p.dim(gitLabel(n)))
 			prompt := engine.FirstLine(n.Prompt)
 			if prompt == "" {
 				prompt = p.dim("(no prompt captured)")
@@ -67,6 +67,9 @@ func RenderLog(w io.Writer, entries []shadow.Entry, opts Options) {
 			}
 			if len(n.Decisions) == 0 && n.Summary != "" {
 				fmt.Fprintf(w, "│   %s\n", p.dim("↳ "+engine.Truncate(engine.FirstLine(n.Summary), 100)))
+			}
+			if moved := headMove(n); moved != "" {
+				fmt.Fprintf(w, "│   %s\n", p.yellow(moved))
 			}
 			renderFiles(w, p, e.Files, opts.MaxFiles, true)
 		case record.Gap:
@@ -106,6 +109,38 @@ func renderFiles(w io.Writer, p painter, files []shadow.FileStat, max int, sayNo
 		}
 		fmt.Fprintf(w, "│   %s %s\n", f.Path, stat)
 	}
+}
+
+// gitLabel shows where the project's own git stood, e.g. " · main@a1b2c3d".
+func gitLabel(n record.Note) string {
+	g := n.GitAfter
+	if g == nil {
+		g = n.GitBefore
+	}
+	if g == nil {
+		return ""
+	}
+	label := g.Branch
+	if label == "" {
+		label = "detached"
+	}
+	if g.Head != "" {
+		label += "@" + short(g.Head, 7)
+	}
+	return " · " + label
+}
+
+// headMove describes the project's HEAD changing during the turn (the agent
+// committed, switched branch, etc.).
+func headMove(n record.Note) string {
+	if n.GitBefore == nil || n.GitAfter == nil || n.GitAfter.Head == "" || n.GitBefore.Head == n.GitAfter.Head {
+		return ""
+	}
+	before := short(n.GitBefore.Head, 7)
+	if before == "" {
+		before = "(no commits)"
+	}
+	return fmt.Sprintf("⎇ HEAD moved %s → %s", before, short(n.GitAfter.Head, 7))
 }
 
 func short(s string, n int) string {

@@ -68,6 +68,23 @@ func Init(gitDir, workTree string, excludes []string) (Repo, error) {
 	return r, os.WriteFile(exclude, []byte(content), 0o644)
 }
 
+// ProjectHead returns the branch and HEAD commit of the project's own git repo
+// (not the shadow repo). Both are empty outside a git repo; head is empty before
+// the first commit, branch is empty on a detached HEAD.
+func ProjectHead(dir string) (branch, head string) {
+	gitOut := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = cleanEnv()
+		out, err := cmd.Output()
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(out))
+	}
+	return gitOut("symbolic-ref", "--short", "-q", "HEAD"), gitOut("rev-parse", "--verify", "-q", "HEAD")
+}
+
 // run executes git against the shadow repo. It returns stdout, the exit code and
 // an error for any non-zero exit.
 func (r Repo) run(stdin io.Reader, args ...string) (string, int, error) {

@@ -16,6 +16,13 @@ const (
 	Gap      Kind = "gap"      // changes made between agent turns (human or untracked tool)
 )
 
+// GitRef is where the project's own git repo stood: its branch and HEAD commit.
+// Head is empty before the project's first commit.
+type GitRef struct {
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head,omitempty"`
+}
+
 // Note is the full record stored as a git note (refs/notes/alog) on a snapshot commit.
 type Note struct {
 	Kind      Kind                    `json:"kind"`
@@ -28,4 +35,6 @@ type Note struct {
 	Tools     map[string]int          `json:"tools,omitempty"`
 	Decisions []event.DecisionPayload `json:"decisions,omitempty"`
 	Summary   string                  `json:"summary,omitempty"`
+	GitBefore *GitRef                 `json:"git_before,omitempty"` // project git at turn start
+	GitAfter  *GitRef                 `json:"git_after,omitempty"`  // project git when snapshotted
 }

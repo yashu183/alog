@@ -10,6 +10,19 @@ go build -o alog ./cmd/alog
 go test ./...
 ```
 
+## Record Claude Code sessions
+
+```bash
+go install ./cmd/alog          # puts alog in ~/go/bin
+cd /some/project
+alog install claude-code       # alog init + hooks in .claude/settings.local.json
+# ... use Claude Code as usual ...
+alog log
+```
+
+`--shared` writes the committed `.claude/settings.json`, and `--global` writes `~/.claude/settings.json`
+(then run `alog init` in each project you want recorded). `alog uninstall claude-code` removes the hooks.
+
 ## Try it by hand
 
 ```bash
