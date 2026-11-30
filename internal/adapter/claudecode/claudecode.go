@@ -6,10 +6,12 @@ package claudecode
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"alog/internal/event"
 )
@@ -86,12 +88,12 @@ func Translate(raw []byte) (*event.Event, error) {
 		if summary == "" && in.TranscriptPath != "" {
 			summary = LastAssistantText(in.TranscriptPath)
 		}
-		payload = event.TurnEndPayload{Summary: summary}
+		payload = event.TurnEndPayload{Summary: summary, Transcript: in.TranscriptPath}
 	case "SessionEnd":
 		// Closes a turn that never got a Stop (for example, the user interrupted
 		// and then quit). Ignored by the engine when no turn is open.
 		ev.Kind = event.TurnEnd
-		payload = event.TurnEndPayload{}
+		payload = event.TurnEndPayload{Transcript: in.TranscriptPath}
 	default:
 		return nil, nil
 	}
@@ -173,4 +175,60 @@ func LastAssistantText(path string) string {
 		}
 	}
 	return last
+}
+
+// TurnText returns what the agent wrote (text and any readable thinking) in a
+// Claude Code transcript between start and end, oldest first. Subagent
+// (sidechain) messages are skipped. This is where an agent explains its
+// choices, so decision extraction reads it. Any problem yields "".
+func TurnText(path string, start, end time.Time) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	type block struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Thinking string `json:"thinking"`
+	}
+	type line struct {
+		Type        string    `json:"type"`
+		IsSidechain bool      `json:"isSidechain"`
+		Timestamp   time.Time `json:"timestamp"`
+		Message     struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+
+	// Hooks and the transcript share a clock, but allow for write ordering.
+	from, to := start.Add(-time.Second), end.Add(2*time.Second)
+	var parts []string
+	r := bufio.NewReader(f)
+	for {
+		raw, err := r.ReadBytes('\n')
+		if len(raw) > 0 && bytes.Contains(raw, []byte(`"assistant"`)) {
+			var l line
+			if json.Unmarshal(raw, &l) == nil && l.Type == "assistant" && !l.IsSidechain &&
+				!l.Timestamp.Before(from) && !l.Timestamp.After(to) {
+				var blocks []block
+				if json.Unmarshal(l.Message.Content, &blocks) == nil {
+					for _, b := range blocks {
+						switch {
+						case b.Type == "text" && strings.TrimSpace(b.Text) != "":
+							parts = append(parts, strings.TrimSpace(b.Text))
+						case b.Type == "thinking" && strings.TrimSpace(b.Thinking) != "":
+							parts = append(parts, strings.TrimSpace(b.Thinking))
+						}
+					}
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }

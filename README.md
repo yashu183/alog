@@ -36,6 +36,21 @@ alog why src/auth.js:10-20   # a range, grouped by the turn that wrote each part
 alog why src/auth.js         # every snapshot that touched the file
 ```
 
+## Decisions, inferred automatically
+
+After each turn, alog asks a local model what the agent decided, using the agent's own words.
+It runs in the background, so the agent is never slowed down.
+
+```bash
+ollama pull qwen3:8b         # once (5 GB); without it alog falls back to a simple heuristic
+alog show                    # ◦ inferred decisions, each with the sentence it came from
+alog extract 7 --dry-run     # try it on one turn without saving
+alog extract --all           # fill in turns recorded before the model was set up
+```
+
+Settings (model, thinking, provider, background) are in `.alog/config.json`.
+Secrets such as API keys and tokens are redacted before anything is written.
+
 ## Try it by hand
 
 ```bash

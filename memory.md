@@ -94,6 +94,24 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Flags can come before or after arguments** (`alog show 3f2a --stat`); Go's standard flag parser stops at the first argument, so a small wrapper handles this.
 - **Snapshots are always described whole**, even when reached through one file (an earlier version said "baseline · 1 file", found in the demo and fixed).
 
+### 2026-11-30: Step 4 decisions (decision extraction + hiding secrets)
+
+- **Model: `qwen3:8b` on Ollama** (5.2 GB, text only). Qwen 3.6 (23 GB, multimodal) was oversized: the job is reading text and returning short JSON, no vision needed. `qwen3:4b` and `qwen3:14b` are the lighter and heavier options; the model is one setting.
+- **Settings in `.alog/config.json`** (JSON, not TOML, to stay on the standard library), written with defaults by `alog init`: `provider` (`auto` = model if Ollama has it, else heuristic · `ollama` · `heuristic` · `off`), `model`, `url`, `think`, `timeout_seconds`, `background`.
+- **Extraction runs in the background.** When a turn is snapshotted, alog starts a detached `alog extract --background <hash>` (own session via setsid), so the hook returns in ~0.2 s while the model takes ~40 s. Errors go to `.alog/errors.log`. `alog extract [ref] | --all [--force] [--dry-run] [--json] [--verbose] [--think] [--provider] [--model]` runs it by hand.
+- **Input to the model:** the prompt, changed files with line counts, the tool steps, the diff (capped, marked "context only, never quote") and the agent's own text for the turn. For Claude Code that text comes from the transcript, picked by timestamp between the turn's start and end; sidechain (subagent) messages are skipped. Thinking blocks in the transcript are empty (signature only), so the reasoning lives in the agent's visible text.
+- **Iterated on real turns from this session** (dry runs on turns 1, 7, 10, 14):
+  - v1, free-text quotes: the model paraphrased quotes (all dropped by the evidence check), quoted the diff, and listed "implemented X" as decisions.
+  - v2, **numbered sentences**: the agent text is sent as `[1] … [N]` and the model answers with a sentence number, so the evidence is always an exact sentence, by construction. **Fenced code blocks are left out** (a commit message I wrote was read as decisions).
+  - v3, **the model labels each item** `choice` / `task` / `suggestion` / `other`, and only `choice` is kept. Small models classify better than they judge "is this a decision?" implicitly.
+  - v4, **thinking on** (`think: true`): labels became right (suggestions and "implemented X" dropped, a narrative-only turn gave nothing instead of noise). Costs ~40 s instead of ~10 s, which is fine in the background. Default on.
+  - **Dropped the model's `revisit`** (it made up conditions like "if git linking is not needed"). Agents can still log it themselves.
+  - **A rejected option is kept only if the quoted sentence weighs two options** ("instead of", "rather than", "not", …). The model otherwise invented obvious opposites.
+- **Inferred decisions are marked:** `source` (`model:qwen3:8b` or `heuristic`) and `evidence` (the exact sentence). Views show them as `◦` with "inferred by … from: “…”"; decisions the agent logged itself stay `•`. The note records `extracted` so `--all` skips done turns.
+- **Re-running replaces only inferred decisions** and keeps the agent's own (`Engine.SetExtracted`). It targets the turn by hash, so it's correct even when a newer turn has already started. Each kept decision is also appended to the event log with its turn number.
+- **No-model fallback (heuristic):** sentences with choice cues ("instead of", "rather than", "I'll use", "decided to", …), split into what/why at "because", "so that", etc. Crude but never invents: every decision is a real sentence.
+- **Secrets are redacted before anything is stored:** every event payload is redacted in `Engine.Handle`, before the event log, notes and commit messages. Patterns: private key blocks, AWS, GitHub, `sk-…` (Anthropic/OpenAI), Slack, Google, Stripe, JWT, Bearer tokens, passwords in URLs, and `password=` / `api_key:` / `TOKEN=` style assignments (also inside JSON). Replacements keep JSON valid. Text sent to the model is redacted too.
+
 ---
 
 ## Progress
@@ -117,12 +135,21 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Verification:** `go vet` and `gofmt` clean, 22 tests passing (6 adapter, 9 engine, 7 history), covering every way to name a turn, ambiguous and missing references, rebuilt steps with errors and relative paths, blame split across baseline / turn / gap / not-yet-recorded, filtering decisions by file, file:line parsing, paths relative to cwd, and paths outside the project refused.
 - An end-to-end demo with the real binary produced the expected output. Run on this repo's own history (`alog show 1`), it rebuilt the step 2 turn with all 7 real tool calls. `errors.log` is empty.
 
+### 2026-11-30: Step 4 (decision extraction + hiding secrets) ✅ done and verified
+- New: `internal/redact`, `internal/config`, `internal/extract` (input gathering, Ollama client, model prompt and schema, heuristic, text helpers), `claudecode.TurnText`, `Engine.OnTurnEnd` and `Engine.SetExtracted`, `alog extract`, `cmd/alog/detach_*.go`. Events: `turn_end` carries `transcript`; decisions gained `source` and `evidence`; notes gained `extracted`.
+- **Verification:** `go vet` and `gofmt` clean, all tests passing (adapter 8, config 1, engine 11, extract 7, history 7, redact 2). The extractor is tested against a fake Ollama server (kind filter, sentence bounds, evidence, file matching, the contrast rule, code blocks left out, thinking flag, bad JSON, missing model, fallback when Ollama is down).
+- End-to-end in a scratch repo: the hook returned in 0.19 s, the background run saved the decision with its evidence, and a GitHub token in the prompt was redacted everywhere (0 copies in the event log).
+- Installed the new build and ran `alog extract --all` on this repo's own history.
+
 ---
 
 ## Known limits / open issues
 - Two agents editing the same folder at once can't be told apart with per-turn snapshots. Per-tool snapshots will fix this.
 - Irreversible side effects (`git push`, deploys, DB writes) are only recorded, not yet flagged.
-- Secrets in prompts or tool output aren't hidden yet (planned for step 4).
+- Secret redaction is pattern-based: unusual secret formats get through, and code that names a variable `token` or `password` can be over-redacted in the event log (the snapshot keeps the real file). Files with secrets that aren't gitignored (e.g. a committed `.env`) are still snapshotted as they are.
+- Extraction quality depends on the agent explaining itself. A turn that only narrates ("Now the views…") gives few or no decisions. `qwen3:8b` sometimes picks a nearby sentence as evidence, or calls a strong suggestion a choice.
+- Extraction reads the agent's text only for Claude Code (its transcript). Other agents get the summary only until their adapters add a transcript reader.
+- Each background extraction is a separate process. Many quick turns in a row queue up in Ollama, and each holds the model for ~40 s with thinking on.
 - File locking is Unix only; Windows is a TODO.
 - Nested git repos inside a project are stored as gitlinks, not their contents.
 - Go module path is a placeholder `alog`; rename it when publishing.
@@ -140,7 +167,7 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 1. ✅ Core: event format, hidden repo, per-turn commits, notes, `init` / `event` / `log`
 2. ✅ Claude Code adapter (`alog hook` / `install` / `uninstall`), the project's git branch and `HEAD` recorded on each turn, alog used on this repo itself
 3. ✅ `alog show <turn>`, `alog why <file>:<line>`
-4. ⏭ Decision extraction (model plus a no-model fallback), hiding secrets
-5. `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
+4. ✅ Decision extraction (model plus a no-model fallback), hiding secrets
+5. ⏭ `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
 6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
 7. SQLite index and search, web timeline view

@@ -307,3 +307,80 @@ func TestInvalidEventsRejected(t *testing.T) {
 		t.Error("decision without payload accepted")
 	}
 }
+
+func TestSecretsAreRedactedBeforeStorage(t *testing.T) {
+	h := newHarness(t)
+	key := "sk-ant-api03-" + strings.Repeat("x", 30)
+	h.send(event.Prompt, event.PromptPayload{Text: "use this key " + key})
+	h.send(event.ToolCall, event.ToolPayload{Name: "Bash", Input: json.RawMessage(`{"command":"curl -H 'Authorization: Bearer ` + strings.Repeat("y", 24) + `' api"}`)})
+	h.send(event.TurnEnd, event.TurnEndPayload{Summary: "done"})
+
+	entries, notes := h.log()
+	if strings.Contains(notes[0].Prompt, key) || !strings.Contains(notes[0].Prompt, "[REDACTED:api-key]") {
+		t.Errorf("note prompt = %q", notes[0].Prompt)
+	}
+	msg, _ := os.ReadFile(filepath.Join(h.dir, ".alog", "events", "s1.jsonl"))
+	if strings.Contains(string(msg), key) || strings.Contains(string(msg), strings.Repeat("y", 24)) {
+		t.Errorf("event log leaks a secret:\n%s", msg)
+	}
+	if strings.Contains(entries[0].Note, key) {
+		t.Error("note leaks the key")
+	}
+}
+
+func TestOnTurnEndAndSetExtracted(t *testing.T) {
+	h := newHarness(t)
+	var ended []string
+	h.eng.OnTurnEnd = func(hash string, n record.Note) { ended = append(ended, hash) }
+
+	h.send(event.Prompt, event.PromptPayload{Text: "first"})
+	h.send(event.Decision, event.DecisionPayload{What: "logged by the agent"})
+	h.send(event.TurnEnd, nil)
+	h.send(event.Prompt, event.PromptPayload{Text: "second"}) // a newer turn is open while we extract
+	if len(ended) != 1 {
+		t.Fatalf("OnTurnEnd calls = %v", ended)
+	}
+	first := ended[0]
+
+	inferred := []event.DecisionPayload{{What: "inferred one", Source: "model:test", Evidence: "because"}}
+	if err := h.eng.SetExtracted(first, "model:test", inferred); err != nil {
+		t.Fatal(err)
+	}
+	// Running again replaces the inferred decisions and keeps the agent's.
+	inferred = []event.DecisionPayload{{What: "inferred again", Source: "model:test"}}
+	if err := h.eng.SetExtracted(first, "model:test", inferred); err != nil {
+		t.Fatal(err)
+	}
+	e, err := h.eng.Repo.Entry(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := record.Parse(e.Note)
+	if n.Extracted != "model:test" || len(n.Decisions) != 2 || n.Decisions[0].What != "logged by the agent" || n.Decisions[1].What != "inferred again" {
+		t.Errorf("note = %+v", n)
+	}
+
+	// The open turn is untouched, and ending it doesn't overwrite the first.
+	h.send(event.TurnEnd, nil)
+	_, notes := h.log()
+	if len(notes[0].Decisions) != 0 || notes[0].Prompt != "second" {
+		t.Errorf("second turn = %+v", notes[0])
+	}
+
+	// Extracted decisions are in the event log, tagged with their turn.
+	events, _ := h.eng.Store.ReadEvents("s1")
+	count := 0
+	for _, ev := range events {
+		if ev.Kind == event.Decision && ev.Turn == 1 {
+			count++
+		}
+	}
+	if count != 3 { // the agent's own + one per SetExtracted run
+		t.Errorf("decision events for turn 1 = %d", count)
+	}
+
+	entries, _ := h.eng.Repo.Log(0)
+	if err := h.eng.SetExtracted(entries[len(entries)-1].Hash, "x", nil); err == nil { // the baseline
+		t.Error("extracting into a non-turn snapshot should fail")
+	}
+}

@@ -61,7 +61,8 @@ type ToolPayload struct {
 
 // TurnEndPayload is the payload of turn_end events.
 type TurnEndPayload struct {
-	Summary string `json:"summary,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	Transcript string `json:"transcript,omitempty"` // agent's own transcript file, read by decision extraction
 }
 
 // Alternative is an option the agent considered and did not take.
@@ -79,7 +80,16 @@ type DecisionPayload struct {
 	Reversible   *bool         `json:"reversible,omitempty"`
 	Files        []string      `json:"files,omitempty"`
 	Revisit      string        `json:"revisit,omitempty"`
+	// Source is empty when the agent logged the decision itself, otherwise who
+	// inferred it: "model:<name>" or "heuristic".
+	Source string `json:"source,omitempty"`
+	// Evidence is the sentence from the transcript or prompt an inferred
+	// decision was taken from, so a reader can check it.
+	Evidence string `json:"evidence,omitempty"`
 }
+
+// Inferred reports whether the decision was extracted rather than logged by the agent.
+func (d DecisionPayload) Inferred() bool { return d.Source != "" }
 
 // Normalize validates required fields and fills in defaults.
 func (e *Event) Normalize(now time.Time) error {

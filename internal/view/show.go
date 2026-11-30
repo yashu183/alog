@@ -41,7 +41,11 @@ func RenderShow(w io.Writer, t history.Turn, patch string, opts Options) {
 		}
 
 		if len(n.Decisions) > 0 {
-			section("Decisions")
+			title := "Decisions"
+			if n.Extracted != "" {
+				title += " " + p.dim("(◦ inferred by "+strings.TrimPrefix(n.Extracted, "model:")+", • logged by the agent)")
+			}
+			section(title)
 			for _, d := range n.Decisions {
 				decisionBlock(w, p, d)
 			}
@@ -99,8 +103,16 @@ func RenderShow(w io.Writer, t history.Turn, patch string, opts Options) {
 	}
 }
 
+// RenderDecisions prints decisions in the same form as alog show.
+func RenderDecisions(w io.Writer, ds []event.DecisionPayload, opts Options) {
+	p := painter{on: opts.Color}
+	for _, d := range ds {
+		decisionBlock(w, p, d)
+	}
+}
+
 func decisionBlock(w io.Writer, p painter, d event.DecisionPayload) {
-	fmt.Fprintf(w, "  • %s\n", engine.FirstLine(d.What))
+	fmt.Fprintf(w, "  %s %s\n", bullet(d), engine.FirstLine(d.What))
 	if d.Why != "" {
 		fmt.Fprintf(w, "      why: %s\n", engine.FirstLine(d.Why))
 	}
@@ -127,6 +139,22 @@ func decisionBlock(w io.Writer, p painter, d event.DecisionPayload) {
 	if d.Revisit != "" {
 		fmt.Fprintf(w, "      %s\n", p.yellow("⚠ revisit: "+engine.FirstLine(d.Revisit)))
 	}
+	if d.Inferred() {
+		by := strings.TrimPrefix(d.Source, "model:")
+		if d.Evidence != "" {
+			fmt.Fprintf(w, "      %s\n", p.dim(fmt.Sprintf("inferred by %s from: “%s”", by, engine.Truncate(d.Evidence, 160))))
+		} else {
+			fmt.Fprintf(w, "      %s\n", p.dim("inferred by "+by))
+		}
+	}
+}
+
+// bullet marks decisions the agent logged itself (•) apart from inferred ones (◦).
+func bullet(d event.DecisionPayload) string {
+	if d.Inferred() {
+		return "◦"
+	}
+	return "•"
 }
 
 func toolCounts(tools map[string]int) string {

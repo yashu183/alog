@@ -86,7 +86,7 @@ func turnLines(w io.Writer, p painter, prefix string, n record.Note, decisions [
 	}
 	fmt.Fprintf(w, "%s%s %s\n", prefix, p.cyan("❯"), prompt)
 	for _, d := range decisions {
-		line := "• " + engine.FirstLine(d.What)
+		line := bullet(d) + " " + engine.FirstLine(d.What)
 		if d.Why != "" {
 			line += " — " + engine.FirstLine(d.Why)
 		}

@@ -121,16 +121,39 @@ hooks disabled, `--cleanup=verbatim` (so prompt lines starting with `#` survive)
 
 In order of preference:
 1. `decision` events emitted by the agent (MCP `log_decision`).
-2. At turn end, a small model reads the prompt, tool calls, transcript excerpt and diff, and emits
-   `decision` events. These arrive *after* `turn_end`, so alog adds them to the last turn's note.
-   The provider can be changed; it's optional.
-3. No model available: the agent's final message is stored as the summary.
+2. After each turn, `alog extract` runs in the background (a detached process, so the hook returns at once).
+   A local model (default `qwen3:8b` on Ollama) reads the prompt, changed files, tool steps, the diff
+   and the agent's own text from its transcript.
+   - The agent text is sent as numbered sentences. The model answers with a sentence number, so each
+     inferred decision's `evidence` is an exact sentence the agent wrote, never a paraphrase.
+   - The model labels each candidate `choice`, `task`, `suggestion` or `other`, and only choices are kept.
+   - A rejected option is kept only if the quoted sentence really weighs two options.
+   - Inferred decisions carry `source` (`model:<name>`) and replace earlier inferred ones on a re-run.
+     Decisions the agent logged itself are never touched.
+3. No model available: a heuristic keeps sentences with choice cues ("instead of", "I'll use"…), with `source: heuristic`.
+   The agent's final message is always stored as the summary.
+
+Settings live in `.alog/config.json`:
+
+```json
+{"extract": {"provider": "auto", "model": "qwen3:8b", "url": "http://localhost:11434",
+             "think": true, "timeout_seconds": 180, "background": true}}
+```
+
+`provider`: `auto` (the model if Ollama has it, else the heuristic), `ollama`, `heuristic` or `off`.
+
+## Hiding secrets
+
+Every event payload is redacted before it is written: API keys and tokens (AWS, GitHub, `sk-…`, Slack,
+Google, Stripe, JWT, Bearer), private key blocks, passwords in URLs, and `password=` / `api_key:` style
+assignments. Replacements keep JSON valid. Notes and commit messages are built from redacted events, and
+text sent to the model is redacted too. Snapshots hold the files as they are, so keep secret files gitignored.
 
 ## Known limits (v0)
 
 - **Two agents editing the same folder at once.** Per-turn snapshots can't separate them. Per-tool snapshots will fix this.
 - **Irreversible side effects** (`git push`, deploys, database writes) are only recorded. They'll be flagged by tool and command patterns so `rewind` can warn.
-- **Secrets in prompts or tool output.** Hiding them before writing is planned for step 4.
+- **Secrets** are found by pattern, so unusual formats can get through. Files are snapshotted as they are.
 - **Nested git repos** in the project are stored as gitlinks, not their contents.
 - **File locking is Unix only** for now.
 
@@ -139,7 +162,7 @@ In order of preference:
 1. ✅ **Core:** event format, shadow repo, per-turn commits with the prompt, git notes, `init` / `event` / `log`
 2. ✅ **Claude Code adapter:** `alog install claude-code` / `alog hook claude-code`; each turn records the project's git branch and HEAD (`git_before` / `git_after`)
 3. ✅ **`alog show [ref]`** (prompt, decisions, summary, steps rebuilt from events, git, diff) and **`alog why <file>[:line[-end]]`** (blame on the shadow repo against the file on disk, grouped by snapshot, then the note)
-4. Decision extraction (model plus a no-model fallback), hiding secrets
+4. ✅ **Decision extraction** (`alog extract`, background after each turn, local model with exact-sentence evidence, heuristic fallback) and **hiding secrets** before anything is stored
 5. `alog run -- <cmd>` wrapper, Cursor adapter, MCP `log_decision` server
 6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
 7. SQLite index and search, web timeline view

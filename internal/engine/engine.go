@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"alog/internal/config"
 	"alog/internal/event"
 	"alog/internal/record"
+	"alog/internal/redact"
 	"alog/internal/shadow"
 	"alog/internal/store"
 )
@@ -21,6 +23,9 @@ type Engine struct {
 	Store store.Store
 	Repo  shadow.Repo
 	Now   func() time.Time
+	// OnTurnEnd, if set, is called after a turn is snapshotted, with the
+	// snapshot's hash and its record. It runs while the project lock is held.
+	OnTurnEnd func(hash string, n record.Note)
 }
 
 var (
@@ -44,6 +49,9 @@ func Init(root string) (*Engine, error) {
 	}
 	st, err := store.Create(abs)
 	if err != nil {
+		return nil, err
+	}
+	if err := config.WriteDefault(st.Dir()); err != nil {
 		return nil, err
 	}
 	repo, err := shadow.Init(st.RepoDir(), abs, []string{"/" + store.DirName + "/"})
@@ -85,6 +93,8 @@ func (e *Engine) Handle(ev event.Event) error {
 	if err := ev.Normalize(e.Now()); err != nil {
 		return err
 	}
+	// Secrets never reach the event log, the notes or commit messages.
+	ev.Payload = redact.JSON(ev.Payload)
 	unlock, err := e.Store.Lock()
 	if err != nil {
 		return err
@@ -209,7 +219,74 @@ func (e *Engine) endTurn(s *store.SessionState, summary string, ts time.Time) er
 	s.LastCommit = hash
 	s.Last = n
 	s.Current = record.Note{}
+	if err == nil && hash != "" && e.OnTurnEnd != nil {
+		e.OnTurnEnd(hash, n)
+	}
 	return err
+}
+
+// SetExtracted replaces the inferred decisions on the turn snapshotted as hash
+// with ds, keeping the ones the agent logged itself, and records which
+// extractor ran. Each new decision is also appended to the event log.
+func (e *Engine) SetExtracted(hash, extractor string, ds []event.DecisionPayload) error {
+	unlock, err := e.Store.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	entry, err := e.Repo.Entry(hash)
+	if err != nil {
+		return err
+	}
+	n := record.Parse(entry.Note)
+	if n.Kind != record.Turn {
+		return fmt.Errorf("%s is not an agent turn", shortHash(hash))
+	}
+	var kept []event.DecisionPayload
+	for _, d := range n.Decisions {
+		if !d.Inferred() {
+			kept = append(kept, d)
+		}
+	}
+	n.Decisions = append(kept, ds...)
+	n.Extracted = extractor
+	if err := e.setNote(hash, n); err != nil {
+		return err
+	}
+
+	for _, d := range ds {
+		payload, err := json.Marshal(d)
+		if err != nil {
+			return err
+		}
+		ev := event.Event{Agent: n.Agent, Session: n.Session, Turn: n.Turn, Kind: event.Decision, Payload: payload}
+		if err := ev.Normalize(e.Now()); err != nil {
+			return err
+		}
+		if err := e.Store.AppendEvent(ev); err != nil {
+			return err
+		}
+	}
+
+	// Keep the session's copy of its last turn in step, so a later late
+	// decision event doesn't overwrite these.
+	s, err := e.Store.LoadSession(n.Session)
+	if err != nil {
+		return err
+	}
+	if s.LastCommit == hash {
+		s.Last = n
+		return e.Store.SaveSession(s)
+	}
+	return nil
+}
+
+func shortHash(h string) string {
+	if len(h) > 7 {
+		return h[:7]
+	}
+	return h
 }
 
 func (e *Engine) commit(msg string, a shadow.Author, allowEmpty bool, n record.Note) (string, error) {

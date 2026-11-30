@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"alog/internal/event"
 )
@@ -180,4 +181,46 @@ func countAlog(v any) int {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestTurnTextReadsOneTurn(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "t.jsonl")
+	line := func(ts, typ string, side bool, content string) string {
+		return mustJSON(map[string]any{"type": typ, "isSidechain": side, "timestamp": ts,
+			"message": map[string]any{"role": typ, "content": json.RawMessage(content)}})
+	}
+	lines := []string{
+		line("2026-11-30T10:00:00Z", "assistant", false, `[{"type":"text","text":"previous turn"}]`),
+		line("2026-11-30T10:05:01Z", "user", false, `"the prompt"`),
+		line("2026-11-30T10:05:02Z", "assistant", false, `[{"type":"thinking","thinking":"","signature":"x"},{"type":"text","text":"I'll use A because B."}]`),
+		line("2026-11-30T10:05:03Z", "assistant", true, `[{"type":"text","text":"subagent chatter"}]`),
+		line("2026-11-30T10:05:04Z", "assistant", false, `[{"type":"tool_use","name":"Edit"}]`),
+		line("2026-11-30T10:05:09Z", "assistant", false, `[{"type":"text","text":"Done."}]`),
+		`not json`,
+		line("2026-11-30T10:09:00Z", "assistant", false, `[{"type":"text","text":"next turn"}]`),
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := time.Parse(time.RFC3339, "2026-11-30T10:05:00Z")
+	end, _ := time.Parse(time.RFC3339, "2026-11-30T10:05:08Z") // Done. was written just after Stop's clock
+	got := TurnText(path, start, end)
+	if got != "I'll use A because B.\n\nDone." {
+		t.Errorf("TurnText = %q", got)
+	}
+	if TurnText(filepath.Join(dir, "missing"), start, end) != "" {
+		t.Error("missing transcript should give empty text")
+	}
+}
+
+func TestTurnEndCarriesTranscript(t *testing.T) {
+	for _, hook := range []string{"Stop", "SessionEnd"} {
+		ev := translate(t, map[string]any{"hook_event_name": hook, "transcript_path": "/tmp/t.jsonl", "last_assistant_message": "x"})
+		var p event.TurnEndPayload
+		_ = json.Unmarshal(ev.Payload, &p)
+		if p.Transcript != "/tmp/t.jsonl" {
+			t.Errorf("%s payload = %s", hook, ev.Payload)
+		}
+	}
 }

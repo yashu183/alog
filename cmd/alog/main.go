@@ -36,6 +36,11 @@ Usage:
   alog why <file>[:line[-end]] [--json]
                              which turn, prompt and decision produced these lines;
                              with no line, every snapshot that touched the file
+  alog extract [ref] [--all] [--force] [--dry-run] [--json]
+                             infer the decisions in a turn from what the agent wrote
+                             (local model via Ollama, or a heuristic without one).
+                             Runs in the background after every turn by default;
+                             settings are in .alog/config.json
   alog event [--dir D]       read agent events (JSON, one or more) from stdin
 
   alog install <agent> [--shared | --global | --print]
@@ -65,6 +70,8 @@ func main() {
 		err = cmdShow(os.Args[2:])
 	case "why":
 		err = cmdWhy(os.Args[2:])
+	case "extract":
+		err = cmdExtract(os.Args[2:])
 	case "hook":
 		err = cmdHook(os.Args[2:])
 	case "install":
@@ -153,6 +160,7 @@ func handle(ev event.Event, dir string) error {
 	if err != nil {
 		return err
 	}
+	eng.OnTurnEnd = func(hash string, _ record.Note) { startExtract(eng, hash) }
 	if err := eng.Handle(ev); err != nil {
 		eng.LogError(err)
 		return err

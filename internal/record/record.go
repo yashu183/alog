@@ -47,4 +47,7 @@ type Note struct {
 	Summary   string                  `json:"summary,omitempty"`
 	GitBefore *GitRef                 `json:"git_before,omitempty"` // project git at turn start
 	GitAfter  *GitRef                 `json:"git_after,omitempty"`  // project git when snapshotted
+	// Extracted names what last ran decision extraction on this turn
+	// ("model:qwen3:8b", "heuristic"), so it isn't repeated needlessly.
+	Extracted string `json:"extracted,omitempty"`
 }
