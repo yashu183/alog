@@ -2,6 +2,7 @@
 package store
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,6 +138,34 @@ func (s Store) AppendEvent(ev event.Event) error {
 	defer f.Close()
 	_, err = f.Write(append(line, '\n'))
 	return err
+}
+
+// ReadEvents returns a session's events in the order they were recorded.
+// Unreadable lines are skipped; a session with no log gives no events.
+func (s Store) ReadEvents(session string) ([]event.Event, error) {
+	f, err := os.Open(filepath.Join(s.EventsDir(), safeName(session)+".jsonl"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var events []event.Event
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(line) > 0 {
+			var ev event.Event
+			if json.Unmarshal(line, &ev) == nil {
+				events = append(events, ev)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return events, nil
 }
 
 // LogError appends an error to .alog/errors.log. Hooks report problems here

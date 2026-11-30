@@ -23,6 +23,19 @@ alog log
 `--shared` writes the committed `.claude/settings.json`, and `--global` writes `~/.claude/settings.json`
 (then run `alog init` in each project you want recorded). `alog uninstall claude-code` removes the hooks.
 
+## Explore the history
+
+```bash
+alog log                     # every turn: hash, prompt, decisions, files
+alog show                    # latest turn in full: prompt, decisions, steps, diff
+alog show 7 --stat           # turn 7 of the latest session, files only
+alog show a1b2:7             # turn 7 of session a1b2…
+alog show 3f2a1b9 --json     # any snapshot by hash, as JSON
+alog why src/auth.js:42      # which turn, prompt and decision wrote line 42
+alog why src/auth.js:10-20   # a range, grouped by the turn that wrote each part
+alog why src/auth.js         # every snapshot that touched the file
+```
+
 ## Try it by hand
 
 ```bash

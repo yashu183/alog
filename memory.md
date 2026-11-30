@@ -83,6 +83,17 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Git link:** each turn records `git_before` / `git_after` (the project's branch and HEAD). `alog log` shows `main@a1b2c3d`, plus `⎇ HEAD moved X → Y` when the agent committed or switched branch. Gap and baseline commits record it too. Also added to the commit trailers (`Alog-Git-Branch`, `Alog-Git-Head`).
 - **alog is installed at `~/go/bin/alog`** (`go install ./cmd/alog`) and hooked into *this* repo, so alog now records its own development. After code changes, re-run `go install ./cmd/alog` so the hooks use the new build.
 
+### 2026-11-30: Step 3 decisions (`alog show` / `alog why`)
+
+- **How you name a turn:** blank = latest turn, `7` = turn 7 of the most recent session, `a1b2:7` = turn 7 of the session whose id starts with `a1b2`, `3f2a1b9` = any snapshot hash (including gap and baseline). Turn numbers restart in every session, so a bare number means the latest session, and an ambiguous session prefix is an error that lists the matches.
+- **`alog log` now prints each snapshot's short hash** (like git), so you can copy it into `alog show` / `alog why`.
+- **`alog show` rebuilds the turn's steps from the event log**: tool name plus a short label (file path relative to the project, command, pattern, URL…), and failed steps are marked ✗ with the error. Diff by default, `--stat` for files only, `--json` for tools and agents. The baseline only gets the file list, since its diff would be the entire project.
+- **`alog why` blames the file as it is on disk now**, not the last snapshot, so lines changed after the last snapshot show as *"not recorded yet"* instead of being wrongly attributed. Lines are grouped by the snapshot that last changed them, and each group says why: an agent turn (prompt plus decisions), outside agent turns, or baseline (with a hint to use `git blame` for older history).
+- **Only decisions that list the file in `files` are shown** (matched relative or absolute). If none list it, all of the turn's decisions are shown.
+- **`alog why <file>` with no line** lists every snapshot that touched the file.
+- **Flags can come before or after arguments** (`alog show 3f2a --stat`); Go's standard flag parser stops at the first argument, so a small wrapper handles this.
+- **Snapshots are always described whole**, even when reached through one file (an earlier version said "baseline · 1 file", found in the demo and fixed).
+
 ---
 
 ## Progress
@@ -101,6 +112,11 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - An end-to-end simulated Claude Code session in a scratch repo produced the expected log, including `⎇ HEAD moved`. `UserPromptSubmit` printed nothing to stdout; garbage input exited 0 with a stderr message.
 - Installed into this repo (`.claude/settings.local.json`, now in `.gitignore`).
 
+### 2026-11-30: Step 3 (`alog show` / `alog why`) ✅ done and verified
+- New: `internal/history` (finding turns from a reference, rebuilding steps, blame grouped by snapshot, path and line-range parsing), `internal/view/show.go`, `internal/view/why.go`. Shadow repo gained `Entry`, `ResolveCommit`, `Patch`, `Blame`, `LogWith` (path filter). `store.ReadEvents`, `record.Parse`.
+- **Verification:** `go vet` and `gofmt` clean, 22 tests passing (6 adapter, 9 engine, 7 history), covering every way to name a turn, ambiguous and missing references, rebuilt steps with errors and relative paths, blame split across baseline / turn / gap / not-yet-recorded, filtering decisions by file, file:line parsing, paths relative to cwd, and paths outside the project refused.
+- An end-to-end demo with the real binary produced the expected output. Run on this repo's own history (`alog show 1`), it rebuilt the step 2 turn with all 7 real tool calls. `errors.log` is empty.
+
 ---
 
 ## Known limits / open issues
@@ -113,14 +129,18 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - `alog install` rewrites the settings JSON with keys sorted alphabetically (Go maps), so the user's key order isn't preserved. Content is preserved.
 - Subagent tool calls (Claude Code `Task`) are counted in the parent turn; they aren't recorded as separate steps yet.
 - Hooks must be reinstalled (or `go install` re-run) if the alog binary moves.
+- `~/go/bin` isn't on PATH on this machine, so run alog as `~/go/bin/alog` or add `export PATH="$HOME/go/bin:$PATH"` to `~/.zshrc`. The hooks use the absolute path, so they work either way.
+- Edits the agent makes outside the project (e.g. `~/.claude/CLAUDE.md`) aren't snapshotted. The tool call is still recorded as a step.
+- `alog why` follows lines within a file but not across renames or moves (no `git blame -C` yet).
+- Resolving references and `why <file>` scan the history in git on every call, which is fine for now. The SQLite index (step 7) will speed this up for large histories.
 
 ---
 
 ## Next steps (roadmap)
 1. ✅ Core: event format, hidden repo, per-turn commits, notes, `init` / `event` / `log`
 2. ✅ Claude Code adapter (`alog hook` / `install` / `uninstall`), the project's git branch and `HEAD` recorded on each turn, alog used on this repo itself
-3. ⏭ `alog show <turn>`, `alog why <file>:<line>`
-4. Decision extraction (model plus a no-model fallback), hiding secrets
+3. ✅ `alog show <turn>`, `alog why <file>:<line>`
+4. ⏭ Decision extraction (model plus a no-model fallback), hiding secrets
 5. `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
 6. `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
 7. SQLite index and search, web timeline view

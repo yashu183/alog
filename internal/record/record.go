@@ -2,10 +2,20 @@
 package record
 
 import (
+	"encoding/json"
 	"time"
 
 	"alog/internal/event"
 )
+
+// Parse decodes a raw JSON note. A missing or unreadable note gives a zero Note.
+func Parse(raw string) Note {
+	var n Note
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &n)
+	}
+	return n
+}
 
 // Kind says what produced a snapshot commit.
 type Kind string

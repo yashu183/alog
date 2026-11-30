@@ -175,26 +175,133 @@ func (r Repo) SetNote(hash string, data []byte) error {
 
 // FileStat is one file's line counts in a commit.
 type FileStat struct {
-	Path           string
-	Added, Deleted int
-	Binary         bool
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Deleted int    `json:"deleted"`
+	Binary  bool   `json:"binary,omitempty"`
 }
 
 // Entry is one commit as read back by Log.
 type Entry struct {
-	Hash  string
-	Date  time.Time
-	Note  string // raw JSON note, empty if none
-	Files []FileStat
+	Hash  string     `json:"hash"`
+	Date  time.Time  `json:"date"`
+	Note  string     `json:"-"` // raw JSON note, empty if none (see record.Parse)
+	Files []FileStat `json:"files"`
+}
+
+// LogOptions narrow what Log returns.
+type LogOptions struct {
+	Limit int      // max entries; <= 0 means all
+	Rev   string   // start from this commit instead of HEAD
+	Paths []string // only commits touching these paths (file stats are limited to them too)
 }
 
 // Log returns commits newest first. limit <= 0 means all.
 func (r Repo) Log(limit int) ([]Entry, error) {
+	return r.LogWith(LogOptions{Limit: limit})
+}
+
+// Entry returns a single commit.
+func (r Repo) Entry(hash string, paths ...string) (Entry, error) {
+	entries, err := r.LogWith(LogOptions{Limit: 1, Rev: hash, Paths: paths})
+	if err != nil {
+		return Entry{}, err
+	}
+	if len(entries) == 0 {
+		return Entry{}, fmt.Errorf("snapshot %s not found", hash)
+	}
+	return entries[0], nil
+}
+
+// ResolveCommit turns a (possibly abbreviated) hash into a full commit hash.
+func (r Repo) ResolveCommit(ref string) (string, error) {
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return "", fmt.Errorf("invalid snapshot %q", ref)
+	}
+	out, _, err := r.run(nil, "rev-parse", "--verify", "-q", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("no snapshot matches %q", ref)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// Patch returns a commit's diff, optionally limited to paths.
+func (r Repo) Patch(hash string, color bool, paths ...string) (string, error) {
+	c := "--color=never"
+	if color {
+		c = "--color=always"
+	}
+	args := append([]string{"show", "--format=", "--patch", "--no-renames", c, hash, "--"}, paths...)
+	out, _, err := r.run(nil, args...)
+	return out, err
+}
+
+// BlameLine says which commit last changed one line of a file.
+type BlameLine struct {
+	Hash string `json:"hash"` // all zeros when the line changed after the last snapshot
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
+// Uncommitted reports whether the line changed after the last snapshot.
+func (b BlameLine) Uncommitted() bool { return strings.Trim(b.Hash, "0") == "" }
+
+// Blame attributes lines start..end (1-based, inclusive) of path, as it is on
+// disk now, to snapshot commits. start <= 0 means the whole file.
+func (r Repo) Blame(path string, start, end int) ([]BlameLine, error) {
+	args := []string{"blame", "--line-porcelain"}
+	if start > 0 {
+		args = append(args, "-L", fmt.Sprintf("%d,%d", start, end))
+	}
+	args = append(args, "--", path)
+	out, _, err := r.run(nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	var lines []BlameLine
+	var cur *BlameLine
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "\t") {
+			if cur != nil {
+				cur.Text = l[1:]
+				lines = append(lines, *cur)
+				cur = nil
+			}
+			continue
+		}
+		f := strings.Fields(l)
+		if cur == nil && len(f) >= 3 && (len(f[0]) == 40 || len(f[0]) == 64) && isHex(f[0]) {
+			n, _ := strconv.Atoi(f[2])
+			cur = &BlameLine{Hash: f[0], Line: n}
+		}
+	}
+	return lines, nil
+}
+
+func isHex(s string) bool {
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// LogWith returns commits newest first, filtered by opts.
+func (r Repo) LogWith(o LogOptions) ([]Entry, error) {
 	args := []string{"log", "--root", "--notes=" + NotesRef, "--numstat", "--no-renames",
 		"--format=%x1e%H%x1f%aI%x1f%N%x1f"}
-	if limit > 0 {
-		args = append(args, "-n"+strconv.Itoa(limit))
+	if o.Limit > 0 {
+		args = append(args, "-n"+strconv.Itoa(o.Limit))
 	}
+	if o.Rev != "" {
+		if strings.HasPrefix(o.Rev, "-") {
+			return nil, fmt.Errorf("invalid revision %q", o.Rev)
+		}
+		args = append(args, o.Rev)
+	}
+	args = append(args, "--")
+	args = append(args, o.Paths...)
 	out, _, err := r.run(nil, args...)
 	if err != nil {
 		return nil, err

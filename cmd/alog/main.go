@@ -10,10 +10,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"alog/internal/adapter/claudecode"
 	"alog/internal/engine"
 	"alog/internal/event"
+	"alog/internal/history"
+	"alog/internal/record"
+	"alog/internal/shadow"
 	"alog/internal/store"
 	"alog/internal/view"
 )
@@ -25,6 +29,13 @@ const usage = `alog: git history for agent work
 Usage:
   alog init [dir]            start tracking a project (records a baseline snapshot)
   alog log [-n N] [--dir D]  show history: prompts, decisions, changed files
+  alog show [ref] [--stat] [--json]
+                             one snapshot in full: prompt, decisions, steps, diff
+                             ref: snapshot hash (from alog log), turn number in the
+                             latest session, <session>:<turn>, or empty for the latest turn
+  alog why <file>[:line[-end]] [--json]
+                             which turn, prompt and decision produced these lines;
+                             with no line, every snapshot that touched the file
   alog event [--dir D]       read agent events (JSON, one or more) from stdin
 
   alog install <agent> [--shared | --global | --print]
@@ -50,6 +61,10 @@ func main() {
 		err = cmdEvent(os.Args[2:])
 	case "log":
 		err = cmdLog(os.Args[2:])
+	case "show":
+		err = cmdShow(os.Args[2:])
+	case "why":
+		err = cmdWhy(os.Args[2:])
 	case "hook":
 		err = cmdHook(os.Args[2:])
 	case "install":
@@ -259,7 +274,7 @@ func cmdLog(args []string) error {
 	fs := flag.NewFlagSet("log", flag.ExitOnError)
 	n := fs.Int("n", 20, "number of entries to show (0 = all)")
 	dir := fs.String("dir", ".", "project directory")
-	_ = fs.Parse(args)
+	parseArgs(fs, args)
 
 	eng, err := engine.Open(*dir)
 	if err != nil {
@@ -271,6 +286,128 @@ func cmdLog(args []string) error {
 	}
 	view.RenderLog(os.Stdout, entries, view.Options{Color: colorEnabled()})
 	return nil
+}
+
+func cmdShow(args []string) error {
+	fs := flag.NewFlagSet("show", flag.ExitOnError)
+	stat := fs.Bool("stat", false, "list changed files without the diff")
+	asJSON := fs.Bool("json", false, "print the snapshot as JSON")
+	dir := fs.String("dir", ".", "project directory")
+	pos := parseArgs(fs, args)
+	if len(pos) > 1 {
+		return errors.New("usage: alog show [ref] [--stat] [--json]")
+	}
+	ref := ""
+	if len(pos) == 1 {
+		ref = pos[0]
+	}
+
+	eng, err := engine.Open(*dir)
+	if err != nil {
+		return err
+	}
+	e, n, err := history.Resolve(eng.Repo, ref)
+	if err != nil {
+		return err
+	}
+	t, err := history.Load(eng.Store, e, n)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(t)
+	}
+
+	color := colorEnabled()
+	patch := ""
+	// The baseline's diff is the whole project, so it only gets the file list.
+	if !*stat && n.Kind != record.Baseline {
+		if patch, err = eng.Repo.Patch(e.Hash, color); err != nil {
+			return err
+		}
+	}
+	view.RenderShow(os.Stdout, t, patch, view.Options{Color: color})
+	return nil
+}
+
+func cmdWhy(args []string) error {
+	fs := flag.NewFlagSet("why", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print the result as JSON")
+	dir := fs.String("dir", ".", "project directory")
+	pos := parseArgs(fs, args)
+	if len(pos) != 1 {
+		return errors.New("usage: alog why <file>[:line[-end]] [--json]")
+	}
+
+	file, start, end, err := history.ParseFileSpec(pos[0])
+	if err != nil {
+		return err
+	}
+	eng, err := engine.Open(*dir)
+	if err != nil {
+		return err
+	}
+	rel, err := history.ProjectPath(eng.Store.Root, file)
+	if err != nil {
+		return err
+	}
+	color := colorEnabled()
+
+	if start == 0 {
+		// No line given: every snapshot that touched the file, newest first.
+		entries, err := eng.Repo.LogWith(shadow.LogOptions{Paths: []string{rel}})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			turns := make([]history.Turn, len(entries))
+			for i, e := range entries {
+				turns[i] = history.Turn{Entry: e, Note: record.Parse(e.Note)}
+			}
+			return printJSON(turns)
+		}
+		if len(entries) == 0 {
+			return fmt.Errorf("no snapshot has touched %s", rel)
+		}
+		fmt.Printf("History of %s\n\n", rel)
+		view.RenderLog(os.Stdout, entries, view.Options{Color: color})
+		return nil
+	}
+
+	origins, err := history.Why(eng.Repo, rel, start, end)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such path") {
+			return fmt.Errorf("%s isn't in alog's history yet (new since the last snapshot, or ignored)", rel)
+		}
+		return err
+	}
+	if *asJSON {
+		return printJSON(origins)
+	}
+	view.RenderWhy(os.Stdout, rel, origins, view.Options{Color: color})
+	return nil
+}
+
+// parseArgs parses flags that may appear before or after positional arguments
+// (`alog show 3f2a --stat`); the standard flag package stops at the first
+// positional one. It returns the positional arguments.
+func parseArgs(fs *flag.FlagSet, args []string) []string {
+	var pos []string
+	for {
+		_ = fs.Parse(args)
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func printJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 func colorEnabled() bool {
