@@ -66,6 +66,18 @@ alog why src/auth.js:10-20   # a range, grouped by the turn that wrote each part
 alog why src/auth.js         # every snapshot that touched the file
 ```
 
+## Search and browse
+
+```bash
+alog search rate limit                # words in prompts, decisions, rejected options, files…
+alog search '"token bucket"' file:src/ agent:cursor is:inferred
+alog search is:effect                 # every turn that pushed, deployed, wrote to a database…
+alog web --open                       # timeline in your browser at http://127.0.0.1:7070
+```
+
+The web view is read-only, listens on this machine only, and refreshes while agents work.
+Keys: `/` search, `j` / `k` next and previous snapshot.
+
 ## Go back, or branch off
 
 ```bash

@@ -36,10 +36,10 @@ $ alog log
  Any agent ───┤  `alog run -- <cmd>`       │  • event log (JSONL)      │
  Any MCP agent┘  log_decision tool         │  • shadow git repo        │
                                            │  • decision extractor     │
-                                           │  • index (SQLite, later)  │
+                                           │  • search index (JSON)    │
                                            └────────────┬──────────────┘
                                                         ▼
-                                    CLI: log / show / why / rewind / fork
+                         CLI: log / show / why / search / rewind / fork · web view
 ```
 
 Capture methods, from most to least detail:
@@ -148,6 +148,31 @@ hooks disabled, `--cleanup=verbatim` (so prompt lines starting with `#` survive)
   The turn's note maps step → snapshot (`step_snapshots`), and each step commit has a `step` note.
   `7.3` / `<session>:7.3` resolve to it.
 
+## Search index and web view
+
+- **Index:** `.alog/index.json`, a cache of the main history (hash, date, file stats, parsed note). It is not SQLite:
+  Go has no standard-library SQLite driver, and cgo or a pure-Go port would be the project's first dependency.
+  A JSON cache searched in memory handles tens of thousands of turns in milliseconds. It can be swapped for
+  SQLite later without changing callers.
+  - It's rebuilt on a format change or when HEAD isn't a descendant of the cached head.
+  - Otherwise new snapshots come from `git log <old>..HEAD`.
+  - Notes changed later (extraction) are found by `diff-tree` of the old and new `refs/notes/alog`, and only those are re-read.
+  - Deleting the file is always safe.
+- **Search** (`alog search`, `/api/search`): every word must appear (case-insensitive) in some field.
+  Fields and weights: prompt 3, decision (what, why, rejected options, revisit, evidence) 3, file path 2,
+  flagged action 2, summary 1, agent 1. `"phrases"` are kept whole.
+  Filters: `file:`, `agent:`, `session:`, `kind:`, `is:effect`, `is:inferred`, `is:logged`.
+  Results are ranked by score, with ties staying newest first, and carry snippets of the matched fields.
+- **Web** (`alog web`): `net/http`, with HTML, CSS and JS embedded (no build step, no outside requests).
+  - JSON API: `/api/log`, `/api/show/{ref}`, `/api/search?q=`, `/api/why?spec=`.
+  - Security:
+    - It binds 127.0.0.1 and answers only GET.
+    - A Host check (only `127.0.0.1:<port>` / `localhost:<port>`) blocks DNS rebinding.
+    - It sends a strict CSP (no inline script, `connect-src 'self'`) and nosniff.
+    - `why` paths are resolved inside the project.
+    - The page inserts recorded text with `textContent` only.
+  - The page polls `/api/log` every 5 s, so it stays live while agents work.
+
 ## Storage layout
 
 ```
@@ -157,7 +182,8 @@ hooks disabled, `--cleanup=verbatim` (so prompt lines starting with `#` survive)
   sessions/<session>.json current state per session (open turn, counters)
   errors.log              errors from hook calls, which never fail loudly
   lock                    file lock; one writer at a time
-  index.db                (later) SQLite search index, can be rebuilt from events
+  index.json              search cache of the history, rebuilt from git whenever needed
+  config.json             settings: snapshot mode, decision extraction
 ```
 
 ## Getting the reasoning
@@ -208,4 +234,4 @@ text sent to the model is redacted too. Snapshots hold the files as they are, so
 4. ✅ **Decision extraction** (`alog extract`, background after each turn, local model with exact-sentence evidence, heuristic fallback) and **hiding secrets** before anything is stored
 5. ✅ **`alog run -- <cmd>`** wrapper for any agent, **Cursor adapter**, **MCP `log_decision` server** (`alog mcp`)
 6. ✅ **`alog rewind`** (saved first, undoable) / **`alog fork`** (git worktree + snapshot), **flags for actions outside the project**, the **`"snapshot": "step"`** setting with `turn.step` references
-7. SQLite index and search, web timeline view
+7. ✅ **Search index** (`.alog/index.json`, incremental, JSON instead of SQLite) with **`alog search`**, and the **`alog web`** timeline

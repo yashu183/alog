@@ -39,6 +39,10 @@ Usage:
   alog why <file>[:line[-end]] [--json]
                              which turn, prompt and decision produced these lines;
                              with no line, every snapshot that touched the file
+  alog search <words> [file:F agent:A session:S kind:K is:effect|inferred|logged]
+                             find turns by prompt, decision, rejected option, file…
+  alog web [--port 7070] [--open]
+                             browse the history in a local web page (read-only)
   alog extract [ref] [--all] [--force] [--dry-run] [--json]
                              infer the decisions in a turn from what the agent wrote
                              (local model via Ollama, or a heuristic without one).
@@ -87,6 +91,10 @@ func main() {
 		err = cmdExtract(os.Args[2:])
 	case "run":
 		err = cmdRun(os.Args[2:])
+	case "search":
+		err = cmdSearch(os.Args[2:])
+	case "web":
+		err = cmdWeb(os.Args[2:])
 	case "rewind":
 		err = cmdRewind(os.Args[2:])
 	case "fork":

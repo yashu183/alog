@@ -198,9 +198,11 @@ type Entry struct {
 
 // LogOptions narrow what Log returns.
 type LogOptions struct {
-	Limit int      // max entries; <= 0 means all
-	Rev   string   // start from this commit instead of HEAD
-	Paths []string // only commits touching these paths (file stats are limited to them too)
+	Limit int    // max entries; <= 0 means all
+	Rev   string // start from this commit (or range, "a..b") instead of HEAD
+	// Hashes lists exact commits to read (no history walk); Rev is then ignored.
+	Hashes []string
+	Paths  []string // only commits touching these paths (file stats are limited to them too)
 }
 
 // Log returns commits newest first. limit <= 0 means all.
@@ -301,7 +303,16 @@ func (r Repo) LogWith(o LogOptions) ([]Entry, error) {
 	if o.Limit > 0 {
 		args = append(args, "-n"+strconv.Itoa(o.Limit))
 	}
-	if o.Rev != "" {
+	switch {
+	case len(o.Hashes) > 0:
+		args = append(args, "--no-walk=unsorted")
+		for _, h := range o.Hashes {
+			if !isHex(h) {
+				return nil, fmt.Errorf("invalid hash %q", h)
+			}
+			args = append(args, h)
+		}
+	case o.Rev != "":
 		if strings.HasPrefix(o.Rev, "-") {
 			return nil, fmt.Errorf("invalid revision %q", o.Rev)
 		}
@@ -526,4 +537,35 @@ func ProjectGit(dir string, args ...string) (string, error) {
 		return stdout.String(), fmt.Errorf("git %s: %w: %s", firstNonFlag(args), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
+}
+
+// RefHash returns the commit a ref points to, or "" if it doesn't exist.
+func (r Repo) RefHash(ref string) string {
+	out, _, err := r.run(nil, "rev-parse", "-q", "--verify", ref)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// IsAncestor reports whether commit a is an ancestor of (or equal to) b.
+func (r Repo) IsAncestor(a, b string) bool {
+	_, code, _ := r.run(nil, "merge-base", "--is-ancestor", a, b)
+	return code == 0
+}
+
+// NotesChanged lists the commits whose alog note differs between two versions
+// of the notes ref.
+func (r Repo) NotesChanged(oldRef, newRef string) ([]string, error) {
+	out, _, err := r.run(nil, "diff-tree", "-r", "--name-only", "--no-commit-id", oldRef, newRef)
+	if err != nil {
+		return nil, err
+	}
+	var hashes []string
+	for _, p := range strings.Split(out, "\n") {
+		if h := strings.ReplaceAll(strings.TrimSpace(p), "/", ""); isHex(h) && len(h) == 40 {
+			hashes = append(hashes, h)
+		}
+	}
+	return hashes, nil
 }

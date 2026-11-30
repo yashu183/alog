@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>alog</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1l7 7-7 7-7-7z' fill='%234f6bed'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#/">◆ alog</a>
+  <span class="project" id="project"></span>
+  <form id="search-form" class="search" role="search">
+    <input id="search" type="search" autocomplete="off" spellcheck="false"
+           placeholder="Search prompts, decisions, files…   try is:effect · file:src/ · agent:cursor"
+           aria-label="Search history">
+  </form>
+  <form id="why-form" class="why" title="Which turn wrote these lines, and why">
+    <input id="why" type="text" autocomplete="off" spellcheck="false" placeholder="why  file.go:42" aria-label="Why: file and line">
+  </form>
+  <span class="live" id="live" title="Refreshes while agents work">live</span>
+</header>
+<main>
+  <nav id="timeline" class="timeline" aria-label="History"></nav>
+  <section id="detail" class="detail" aria-live="polite"></section>
+</main>
+</body>
+</html>

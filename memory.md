@@ -153,6 +153,27 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Config gained `"snapshot": "turn" | "step"`** (default `turn`: per-step costs a few git calls per tool call). `configure()` in main applies it plus background extraction to every engine that handles agent events.
 - **Found and fixed in testing:** for a step target, the rewind warning listed effects from before the step (step commits aren't on the main history). It now stops at the step's own turn and keeps only its later steps.
 
+### 2026-11-30: Step 7 decisions (search index, web view)
+
+- **No SQLite (for now).** Go's standard library has no SQLite driver. cgo (mattn) needs a C toolchain to install, and the pure-Go port (modernc) adds about 10 MB and many modules to a tool with zero dependencies. The index only has to make search instant without re-reading git, and a JSON cache searched in memory does that for tens of thousands of turns. It's a cache, so SQLite can replace it later with no migration.
+- **`.alog/index.json` stays correct cheaply.**
+  - Unchanged HEAD and notes ref: nothing to do.
+  - New snapshots: read with `git log <old head>..HEAD`.
+  - Notes changed later (background extraction amends old turns): `git diff-tree` between the old and new notes ref lists exactly which commits to re-read, using a new `LogOptions.Hashes` (`--no-walk`).
+  - Format change, broken file, or HEAD not descending from the cached head: full rebuild.
+  - Write failures are ignored (the result is still correct).
+- **Search:** every word must appear (AND, case-insensitive), `"phrases"` stay whole, and fields are weighted (prompt and decisions 3, files and flagged actions 2, summary and agent 1). Ranked by score, ties newest first.
+  - Decisions are searchable by rejected options, revisit notes and evidence too.
+  - Filters: `file:`, `agent:`, `session:`, `kind:`, `is:effect`, `is:inferred`, `is:logged`.
+  - Whitespace is collapsed before matching, so snippet positions are right.
+- **`alog web`:** `net/http` plus embedded static files (vanilla JS, no build step, no CDN). Light and dark follow the system. Hash routes (`#/s/<hash>`, `#/q/<query>`, `#/why/<spec>`) make views linkable. It polls `/api/log` every 5 s (a "live" dot), and `j` / `k` / `/` work as keys.
+- **Web security:** binds 127.0.0.1 only, GET/HEAD only, and a Host header check against DNS rebinding.
+  - CSP with no inline script, plus nosniff, no-referrer and no-store.
+  - `why` paths are joined under the project root, and `../` or absolute paths outside are refused.
+  - Recorded text (prompts, diffs) is inserted only with `textContent`, and a test fails if `app.js` ever uses `innerHTML`.
+  - The diff is cut at 400 KB.
+- **Checked the page in headless Chrome** with this repo's history. The `•` / `◦` glyphs that tell logged and inferred decisions apart in the terminal looked identical at web sizes, so the web view uses words instead ("2 logged" / "3 inferred" badges, an "inferred" tag and a dashed border on inferred cards). The "why" view now shows only the decisions about that file, like the CLI.
+
 ---
 
 ## Progress
@@ -199,6 +220,16 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
   - Rewind to `1.1` (dry run, then real) warned about the push, saved the unsaved edit and deleted `lib/x.txt`.
   - Rewind to the baseline restored a deleted file and removed a new one. The undo brought everything back, including the unsaved edit.
   - `alog fork 1 ../try2` made a detached worktree at the right commit with the turn's changes uncommitted (`M app.txt`, `D gone.txt`, `?? new.txt`), and the fork's baseline shows `forked from …@f6267b7`.
+
+### 2026-11-30: Step 7 (search index, web view) ✅ done and verified
+- New: `internal/index` (cache plus search), `internal/web` (server plus embedded `static/` page), `internal/view/search.go`, `alog search`, `alog web`. Shadow gained `RefHash`, `IsAncestor`, `NotesChanged` and `LogOptions.Hashes`.
+- **Verification:** `go vet` and `gofmt` clean, all tests passing.
+  - Index: incremental add, a note changed later, a broken cache, a rewind.
+  - Search: 11 queries covering phrases, rejected options, filters and flagged actions, plus snippets and query parsing.
+  - Web: every endpoint, path traversal refused, foreign Host 403, POST 405, the CSP header, and no `innerHTML` in `app.js`.
+- **On this repo's real history:** `alog search extraction` found the right turns with snippets, and `.alog/index.json` was about 70 KB for 22 turns.
+  - `alog web` served the timeline. A foreign Host got 403.
+  - Headless Chrome screenshots of a turn, a search and a `why` range looked right, after the glyph fix above.
 ---
 
 ## Known limits / open issues
@@ -222,7 +253,10 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - `~/go/bin` isn't on PATH on this machine, so run alog as `~/go/bin/alog` or add `export PATH="$HOME/go/bin:$PATH"` to `~/.zshrc`. The hooks use the absolute path, so they work either way.
 - Edits the agent makes outside the project (e.g. `~/.claude/CLAUDE.md`) aren't snapshotted. The tool call is still recorded as a step.
 - `alog why` follows lines within a file but not across renames or moves (no `git blame -C` yet).
-- Resolving references and `why <file>` scan the history in git on every call, which is fine for now. The SQLite index (step 7) will speed this up for large histories.
+- Resolving references and `why <file>` still read git on every call; only search and the web timeline use the index. Fine for now, and easy to move onto the index if histories get large.
+- Search is substring matching with simple weights: no stemming, typo tolerance or relevance model. SQLite FTS would add those if needed.
+- Claude Code reports background-task and subagent notifications (`<task-notification>`, `<agent-message …>`) as prompts, so they show as turns with that text as the prompt. They're real turns (the agent acted on them), but they could be labelled better.
+- The web view is read-only on purpose: no rewind or fork buttons. Those stay in the CLI, where they ask for confirmation.
 
 ---
 
@@ -233,4 +267,4 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 4. ✅ Decision extraction (model plus a no-model fallback), hiding secrets
 5. ✅ `alog run -- <cmd>` universal wrapper, Cursor adapter, MCP `log_decision` server
 6. ✅ `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
-7. ⏭ SQLite index and search, web timeline view
+7. ✅ Search index (JSON, not SQLite) with `alog search`, and the `alog web` timeline
