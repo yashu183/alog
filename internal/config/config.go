@@ -26,7 +26,18 @@ type Config struct {
 	// after every tool call that may change files).
 	Snapshot string  `json:"snapshot"`
 	Extract  Extract `json:"extract"`
+	// Guard is what happens when a Claude Code session's node is no longer on
+	// the active path of the memory graph: "block" its next prompt (and offer
+	// a new session from the head), "warn", or "off".
+	Guard string `json:"guard,omitempty"`
 }
+
+// Guard settings.
+const (
+	GuardBlock = "block"
+	GuardWarn  = "warn"
+	GuardOff   = "off"
+)
 
 // Snapshot settings.
 const (
@@ -49,7 +60,7 @@ type Extract struct {
 
 // Default is used for anything the file doesn't set.
 func Default() Config {
-	return Config{Snapshot: SnapshotTurn, Extract: Extract{
+	return Config{Snapshot: SnapshotTurn, Guard: GuardBlock, Extract: Extract{
 		Provider:       ProviderAuto,
 		Model:          "qwen3:8b",
 		URL:            "http://localhost:11434",
@@ -85,6 +96,13 @@ func Load(dir string) (Config, error) {
 		c.Extract.Provider = ProviderAuto
 	default:
 		return c, fmt.Errorf("%s: unknown extract provider %q (want auto, ollama, heuristic or off)", FileName, c.Extract.Provider)
+	}
+	switch c.Guard {
+	case GuardBlock, GuardWarn, GuardOff:
+	case "":
+		c.Guard = GuardBlock
+	default:
+		return c, fmt.Errorf("%s: unknown guard setting %q (want block, warn or off)", FileName, c.Guard)
 	}
 	if c.Extract.TimeoutSeconds <= 0 {
 		c.Extract.TimeoutSeconds = Default().Extract.TimeoutSeconds

@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"alog/internal/brain"
 	"alog/internal/brainmcp"
+	"alog/internal/engine"
 	"alog/internal/store"
 	"alog/internal/view"
 )
@@ -247,7 +249,13 @@ func cmdGraph(args []string) error {
 		if !*yes && !confirmWord("forget") {
 			return errors.New("nothing deleted")
 		}
-		if err := s.ForgetGraph(g.ID); err != nil {
+		if eng := repoEngine(s); eng != nil {
+			res, err := eng.ForgetGraph(s, g.ID)
+			if err != nil {
+				return err
+			}
+			reportCodeForget(res)
+		} else if err := s.ForgetGraph(g.ID); err != nil {
 			return err
 		}
 		fmt.Printf("forgot graph %q\n", g.Name)
@@ -331,8 +339,23 @@ func cmdNode(args []string) error {
 		if err != nil {
 			return err
 		}
-		prev, err := s.Activate(g.ID, n.ID)
-		if err != nil {
+		prev := g.Head
+		if eng := repoEngine(s); eng != nil && n.Kind == brain.Code {
+			// A code node: the project's files go back to its snapshot.
+			plan, _, err := planRewind(eng, n.Snapshot)
+			if err != nil {
+				return err
+			}
+			if !*f.json {
+				printPlan(eng, plan, true)
+			}
+			if !plan.NothingToDo && !*yes && !confirm("\nPut the files back and continue from here?") {
+				return errors.New("cancelled")
+			}
+			if _, err := eng.ActivateNode(s, g.ID, n.ID); err != nil {
+				return err
+			}
+		} else if prev, err = s.Activate(g.ID, n.ID); err != nil {
 			return err
 		}
 		if *f.json {
@@ -406,8 +429,14 @@ func cmdNode(args []string) error {
 		if !*yes && !confirmWord("forget") {
 			return errors.New("nothing deleted")
 		}
-		gone, err = s.Forget(g.ID, n.ID)
-		if err != nil {
+		if eng := repoEngine(s); eng != nil {
+			res, err := eng.ForgetNodes(s, g.ID, n.ID)
+			if err != nil {
+				return err
+			}
+			gone = res.Nodes
+			reportCodeForget(res)
+		} else if gone, err = s.Forget(g.ID, n.ID); err != nil {
 			return err
 		}
 		fmt.Printf("forgot %d %s\n", len(gone), plural(len(gone), "node", "nodes"))
@@ -556,6 +585,8 @@ func cmdOpen(args []string) error {
 	f := addSpaceFlags(fs)
 	printOnly := fs.Bool("print", false, "print the claude:// link instead of opening it")
 	seedOnly := fs.Bool("seed", false, "print the first message instead of opening it (to paste anywhere)")
+	code := fs.Bool("code", false, "open a Claude Code session in the project (the default from a code node)")
+	yes := fs.Bool("yes", false, "don't ask before putting files back (from a code node)")
 	pos := parseArgs(fs, args)
 	s, g, err := openGraph(f)
 	if err != nil {
@@ -568,23 +599,44 @@ func cmdOpen(args []string) error {
 			return err
 		}
 		if n.ID != g.Head {
-			if _, err := s.Activate(g.ID, n.ID); err != nil {
+			if eng := repoEngine(s); eng != nil && n.Kind == brain.Code {
+				// The project's files go back to the node's snapshot first.
+				plan, _, err := planRewind(eng, n.Snapshot)
+				if err != nil {
+					return err
+				}
+				printPlan(eng, plan, true)
+				if !plan.NothingToDo && !*yes && !confirm("\nPut the files back and continue from here?") {
+					return errors.New("cancelled")
+				}
+				if _, err := eng.ActivateNode(s, g.ID, n.ID); err != nil {
+					return err
+				}
+			} else if _, err := s.Activate(g.ID, n.ID); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "continuing from %s %q: nodes after it are inactive now\n", n.ID, n.Title)
 		}
 		tip = n.ID
 	}
-	key, err := s.IssueKey(g.ID, tip, "cli")
-	if err != nil {
-		return err
-	}
 	pack, err := s.Context(g.ID, tip)
 	if err != nil {
 		return err
 	}
-	seed := brain.Seed(pack, key)
-	link := brain.NewChatURL(seed)
+	var seed, link string
+	if eng := repoEngine(s); eng != nil && (*code || tipKind(s, g.ID, tip) == brain.Code) {
+		// A new Claude Code session in the project: alog's hooks bind it to
+		// the head when it starts, so it needs no chat key.
+		seed = brain.CodeSeed(pack)
+		link = brain.NewCodeURL(seed, eng.Store.Root)
+	} else {
+		key, err := s.IssueKey(g.ID, tip, "cli")
+		if err != nil {
+			return err
+		}
+		seed = brain.Seed(pack, key)
+		link = brain.NewChatURL(seed)
+	}
 	switch {
 	case *seedOnly:
 		fmt.Print(seed)
@@ -594,7 +646,40 @@ func cmdOpen(args []string) error {
 		if err := brainmcp.OpenURL(link); err != nil {
 			return fmt.Errorf("couldn't open Claude Desktop (%w). Paste this instead: alog open --seed", err)
 		}
-		fmt.Printf("opened a new Claude Desktop chat from %q (%d %s remembered). Review the message and send it.\n", g.Name, len(pack.Path), plural(len(pack.Path), "node", "nodes"))
+		app := "Claude Desktop chat"
+		if strings.HasPrefix(link, "claude://code/") {
+			app = "Claude Code session"
+		}
+		fmt.Printf("opened a new %s from %q (%d %s remembered). Review the message and send it.\n", app, g.Name, len(pack.Path), plural(len(pack.Path), "node", "nodes"))
 	}
 	return nil
+}
+
+// repoEngine is the project engine of a repo space, or nil for an ideation
+// space. Code nodes need it: their snapshots live in the project's shadow repo.
+func repoEngine(s *brain.Space) *engine.Engine {
+	if s.Info.Kind != brain.KindRepo {
+		return nil
+	}
+	eng, err := engine.Open(filepath.Dir(filepath.Dir(s.Dir))) // <repo>/.alog/brain
+	if err != nil {
+		return nil
+	}
+	return eng
+}
+
+func tipKind(s *brain.Space, gid, nid string) brain.Kind {
+	if n, err := s.Node(gid, nid); err == nil {
+		return n.Kind
+	}
+	return ""
+}
+
+func reportCodeForget(res engine.ForgetResult) {
+	if res.Commits == 0 {
+		return
+	}
+	fmt.Printf("deleted %d %s (%d agent %s) from alog's history, with their notes, events and step snapshots\n",
+		res.Commits, plural(res.Commits, "snapshot", "snapshots"), res.Turns, plural(res.Turns, "turn", "turns"))
+	fmt.Println("  alog can't delete the agent's own transcripts (e.g. ~/.claude/projects): delete those sessions there if needed")
 }

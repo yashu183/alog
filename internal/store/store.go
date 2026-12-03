@@ -74,6 +74,10 @@ type SessionState struct {
 	LastCommit string      `json:"last_commit,omitempty"` // commit of the last finished turn
 	Last       record.Note `json:"last"`                  // note of the last finished turn
 	UpdatedAt  time.Time   `json:"updated_at,omitzero"`   // when the last event arrived
+	// Graph and Node bind the session to the memory graph: the repo graph it
+	// works in and the node its last turn created (or the head it started at).
+	Graph string `json:"graph,omitempty"`
+	Node  string `json:"node,omitempty"`
 }
 
 // Sessions returns every session's state, most recently active first.
@@ -168,6 +172,25 @@ func (s Store) AppendEvent(ev event.Event) error {
 	defer f.Close()
 	_, err = f.Write(append(line, '\n'))
 	return err
+}
+
+// ReplaceEvents rewrites a session's event log with events (for forget). The
+// old file is replaced in one rename, so it's never half-written.
+func (s Store) ReplaceEvents(session string, events []event.Event) error {
+	p := filepath.Join(s.EventsDir(), SafeName(session)+".jsonl")
+	var buf []byte
+	for _, ev := range events {
+		line, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		buf = append(append(buf, line...), '\n')
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, buf, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
 // ReadEvents returns a session's events in the order they were recorded.

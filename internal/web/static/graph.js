@@ -234,12 +234,14 @@ async function showNode(id, quiet) {
       "Not on the active path. No chat can read it now. Continue here (a new chat) or Make active to bring it back."),
     flashView(),
     el("div", { class: "gactions" },
-      n.kind !== "code" && button("Continue here", () => openChat(nodeAPI(n.id, "continue")), "primary"),
-      st !== "head" && button("Make active", async () => {
+      (n.kind !== "code" || st === "head") && button("Continue here", () => openChat(nodeAPI(n.id, "continue")), "primary"),
+      n.kind === "code" && st !== "head" && button("Continue here…", () => restoreStep(n, data.restore, true), "primary"),
+      n.kind !== "code" && st !== "head" && button("Make active", async () => {
         const r = await post(nodeAPI(n.id, "activate"));
         g.flash = { ok: `“${n.title}” is the head now.${r.prev_head ? " Nodes after it are inactive, and chats there can't save any more." : ""}` };
         await reload();
       }),
+      n.kind === "code" && st !== "head" && button("Make active…", () => restoreStep(n, data.restore, false)),
       button("Edit", () => editForm(n)),
       button("Forget…", () => forgetStep1(n, data.subtree), "danger")),
   ];
@@ -251,7 +253,10 @@ async function showNode(id, quiet) {
   }
   if (n.kind === "code" && n.snapshot) {
     parts.push(el("h2", {}, "Code"));
-    parts.push(el("p", {}, session.timeline ? el("a", { href: `#/s/${n.snapshot}`, class: "mono" }, `snapshot ${short(n.snapshot)}`) : el("span", { class: "mono" }, short(n.snapshot))));
+    parts.push(el("p", {}, `An agent turn${n.source ? " by " + n.source : ""}. `,
+      g.space === "repo" && session.timeline
+        ? el("a", { href: `#/s/${n.snapshot}`, class: "mono" }, `See the prompt, decisions and diff of snapshot ${short(n.snapshot)}`)
+        : el("span", { class: "mono" }, `snapshot ${short(n.snapshot)}`)));
   }
   if (n.kind === "idea" || sugg.length) {
     parts.push(el("h2", {}, "Suggested decisions",
@@ -322,15 +327,16 @@ function suggestionCard(s) {
 
 // ---------- new chats ----------
 
-async function openChat(path) {
-  const r = await post(path);
+async function openChat(path, body) {
+  const r = await post(path, body);
   const head = g.data.nodes.find((n) => n.id === r.head);
   const moved = r.prev_head && r.prev_head !== r.head;
   g.flash = {
     chat: r,
     text: [
-      moved ? `The head moved to “${head ? head.title : r.head}”. Nodes after it are inactive, and chats there can't save any more.` : "",
-      `The new chat remembers ${plural(r.remembered, "node", "nodes")} and nothing else.`,
+      moved ? `The head moved to “${head ? head.title : r.head}”. Nodes after it are inactive, and chats or sessions there can't save any more.` : "",
+      body && body.restore ? "The project's files are back as they were then (what was there is saved: alog rewind can undo it)." : "",
+      `The new ${r.app === "code" ? "session" : "chat"} remembers ${plural(r.remembered, "node", "nodes")} and nothing else.`,
       r.short_seed ? "That's too long for a link, so the message asks Claude to load it with the chat's key." : "",
     ].filter(Boolean).join(" "),
   };
@@ -344,13 +350,16 @@ function flashView() {
   close.addEventListener("click", () => { g.flash = null; close.closest(".flash").remove(); });
   if (f.error) return el("div", { class: "flash error" }, close, f.error);
   if (f.ok) return el("div", { class: "flash ok" }, close, f.ok);
+  const code = f.chat.app === "code";
   return el("div", { class: "flash chat" }, close,
-    el("div", { class: "what" }, "A new chat is ready"),
+    el("div", { class: "what" }, code ? "A new Claude Code session is ready" : "A new chat is ready"),
     el("p", {}, f.text),
     el("div", { class: "gactions" },
-      el("a", { class: "btn primary", href: f.chat.link }, "Open in Claude Desktop"),
+      el("a", { class: "btn primary", href: f.chat.link }, code ? "Open in Claude Code" : "Open in Claude Desktop"),
       copyButton(() => f.chat.seed, "Copy the first message", "Paste it into any Claude chat")),
-    el("p", { class: "muted small" }, "Claude Desktop opens with the message filled in. Review it, then send it."));
+    el("p", { class: "muted small" }, code
+      ? "It opens in this project with the message filled in. Review it, then send it. Or run claude in the project: a new session starts at the head."
+      : "Claude Desktop opens with the message filled in. Review it, then send it."));
 }
 
 function showFlash(f) {
@@ -459,6 +468,40 @@ function confirmForm(s) {
   }, () => { g.busy = false; g.node ? showNode(g.node) : showGraph(); }));
 }
 
+// ---------- code nodes: putting files back ----------
+
+function restoreStep(n, plan, andContinue) {
+  g.busy = true;
+  const back = () => { g.busy = false; showNode(n.id); };
+  if (!plan) {
+    detail.replaceChildren(el("div", { class: "gform" }, el("h1", {}, "Can't restore here"),
+      el("p", {}, "Code snapshots can only be restored by alog web started in their project."),
+      el("div", { class: "gactions" }, button("Back", back))));
+    return;
+  }
+  const files = plan.files || [];
+  const label = { A: "restore", M: "revert", D: "delete" };
+  detail.replaceChildren(el("div", { class: "gform warn-box" },
+    el("h1", {}, `${andContinue ? "Continue from" : "Make active"} “${n.title}”?`),
+    el("p", {}, files.length ? `The project's files go back to this snapshot. ${plural(files.length, "file changes", "files change")}:` : "The files already match this snapshot."),
+    files.length > 0 && el("ul", { class: "gone mono small" }, files.slice(0, 40).map((f) => el("li", {}, `${label[f[0]] || f[0]} ${f.slice(2)}`)),
+      files.length > 40 && el("li", { class: "muted" }, `… and ${files.length - 40} more`)),
+    el("ul", { class: "muted" },
+      plan.unsaved && el("li", {}, "Changes since the last snapshot are saved first, so alog rewind can undo this."),
+      el("li", {}, "Turns after it become an inactive branch. A Claude Code session still on them is asked to start a new one."),
+      el("li", {}, "Your git (.git) isn't touched.")),
+    plan.agents > 0 && el("div", { class: "error" }, "An agent turn is in progress. Let it finish first."),
+    el("div", { class: "gactions" },
+      plan.agents === 0 && button(andContinue ? "Put files back and continue" : "Put files back and make active", async () => {
+        g.busy = false;
+        if (andContinue) { await openChat(nodeAPI(n.id, "continue"), { restore: true }); return; }
+        await post(nodeAPI(n.id, "activate"), { restore: true });
+        g.flash = { ok: `“${n.title}” is the head, and the files are back as they were then.` };
+        await reload();
+      }, "primary"),
+      button("Cancel", back))));
+}
+
 // ---------- forget (two steps) ----------
 
 function forgetStep1(n, subtree) {
@@ -494,7 +537,7 @@ function forgetStep2(n, subtree) {
     try {
       const r = await post(nodeAPI(n.id, "forget"), { ids: subtree.map((x) => x.id) });
       g.busy = false;
-      g.flash = { ok: `Forgot ${plural(r.forgotten, "node", "nodes")}.` };
+      g.flash = { ok: `Forgot ${plural(r.forgotten, "node", "nodes")}.` + (r.snapshots ? ` ${plural(r.snapshots, "code snapshot was", "code snapshots were")} deleted from alog's history too. The agent's own transcripts aren't alog's to delete.` : "") };
       await reload(graphPath(g.space, g.graph, r.head || ""));
     } catch (e) { err.hidden = false; err.textContent = e.message; go.disabled = false; }
   });

@@ -244,7 +244,7 @@ Google, Stripe, JWT, Bearer), private key blocks, passwords in URLs, and `passwo
 assignments. Replacements keep JSON valid. Notes and commit messages are built from redacted events, and
 text sent to the model is redacted too. Snapshots hold the files as they are, so keep secret files gitignored.
 
-## Memory graph: the agent's brain (stages 9–11 built, 12 planned)
+## Memory graph: the agent's brain (stages 9–12 built)
 
 alog grows from "history of a coding agent" into **the agent's brain**: a graph of what it remembers,
 which you can see and manage. It works for ideation in Claude Desktop as well as for code.
@@ -262,8 +262,9 @@ Code is one more kind of node, layered on top.
     just like an inactive sibling.
   - **Copy into this graph** is the only way to carry something across. It makes an independent copy at the head,
     so nothing is shared live, and forgetting the original doesn't touch the copy.
-  - **Repo spaces can link a graph to a git branch.** Checking out `feature/login` switches to the "login" graph,
-    or creates it. Manual switching still works. Ideation spaces don't use git.
+  - **Repo spaces can link a graph to a git branch** (`alog graph new login --branch feature/login`). While that
+    branch is checked out, code turns join that graph. Graphs aren't created for new branches automatically.
+    Manual switching still works. Ideation spaces don't use git.
   - **Starting a new graph:** the Graph tab's "New graph" button, `alog graph new "<name>"`, or the MCP tool
     when you tell Claude "start a new idea".
   - **In a repo, code turns join the graph that's currently active.** Switching graphs never changes files.
@@ -296,14 +297,25 @@ A ── B ── C        (inactive: not on the path)
 
 Forgetting a node removes all of its content from disk:
 
-- **Ideation:** the node files, and every chat-to-node link pointing at them.
-- **Code:**
-  - the commits under that node, with their refs and step refs;
-  - the notes (the `refs/notes/alog` history is rewritten, so old note blobs don't survive);
-  - the turns' lines in `events/*.jsonl`, and the matching entries in `sessions/` and `index.json`;
-  - then `git reflog expire --expire=now --all && git gc --prune=now`.
+- **Ideation:** the node files, the chat keys of chats at those nodes, and the suggestions read from them.
+- **Code:** everything that recorded those turns.
+  - **Which snapshots belong to a code node.** The shadow history is one straight line of full snapshots.
+    Walking it oldest first, a commit belongs to the code node of the turn before it: the turn's own commit and the
+    gaps after it. A rewind moves the ownership to its target's node. Everything owned by a forgotten node is dropped.
+  - **Dropping is a re-parent.** The later commits are copied onto the commit before the dropped one. Their trees
+    (the files) are byte-identical, and only their hashes change. Hashes in commit messages (a rewind's target) are
+    updated, and step-snapshot chains based on a changed commit are rebased.
+  - The forgotten turns' step refs are deleted.
+  - The notes ref is rebuilt as one commit with no history, so old note blobs don't survive. Hashes inside notes are updated.
+  - The turns' lines in `events/*.jsonl` are removed, sessions forget a last turn that was dropped, and `index.json` is deleted (it rebuilds).
+  - Code nodes everywhere in the space are pointed at their snapshots' new hashes.
+  - Then `git reflog expire --expire=now --all && git gc --prune=now`.
+  - **Refused while the project's files are on that branch**: when the head is in the subtree, or the newest snapshot
+    would be dropped. Make another node active (or rewind) first. Refused while an agent turn is open, too.
+  - A decision extraction still running for a kept turn finds its turn again by session and number after the rewrite.
+  - Plain `Space.Forget` refuses code nodes (`ErrHasCode`), so a path without the shadow repo can't half-forget them.
 
-alog can't delete the chat itself on Anthropic's servers, so the UI says that and links to the chat.
+alog can't delete the chat itself on Anthropic's servers, or Claude Code's transcripts, so the UI and CLI say so.
 
 ### Guardrails (deterministic)
 
@@ -324,7 +336,11 @@ A model can't be trusted to "ignore C", so isolation comes from what alog serves
      Making a chat's node active again lets that chat continue.
    - **Forgetting a node revokes the keys of chats at it or under it**, since their history holds forgotten content.
    - The CLI is the user acting directly, so it needs no key. It still only adds at the head.
-4. **Code sessions are guarded.** Each Claude Code session is bound to the node it started from. If the head moves off that session's path, its `UserPromptSubmit` hook blocks the next prompt and gives a link to start a new session from the head. Setting `guard: "warn"` turns the block into a warning.
+4. **Code sessions are guarded.** Each session is bound to a node: the head when its first turn ends, then the node each of its turns creates (the binding is kept in its session record).
+   - If that node goes off the active path (a rewind, Make active, Continue elsewhere), or is forgotten, or another graph becomes active, the session is *behind*.
+   - Claude Code's `UserPromptSubmit` hook then blocks its next prompt (`{"decision": "block"}`), with a `claude://code/new` link that starts a new session from the head. The blocked prompt isn't recorded.
+   - Setting `"guard": "warn"` in `.alog/config.json` lets it through with a message instead, and `"off"` turns it off.
+   - Agents without the guard still have their turns recorded, under their own node (an inactive branch). The head stays where it is, so nothing reaches the active branch. A session whose node was forgotten is kept out of the graph.
 5. **Fingerprints.** Every context pack carries the hash of its path's node ids and content. The node it creates records that hash, so you can always see exactly what went into it.
 6. **Known gap:** Claude's own cross-chat memory sits outside alog. The docs and UI tell you to turn it off for spaces where isolation matters.
 
@@ -353,7 +369,21 @@ A context pack is what a new chat receives: Markdown built from the path, root f
   - The seed is the context pack plus the chat key, when it fits in 12,000 characters.
   - Otherwise it's a short message asking Claude to call `context` with the key.
   - `--print` gives the link, and `--seed` gives the text to paste anywhere.
-- **For code nodes** (stage 12), the link will be `claude://code/new?q=<seed>&folder=<project>`.
+- **For code nodes**, the link is `claude://code/new?q=<seed>&folder=<project>`, a new Claude Code session.
+  It needs no key: alog's hooks bind it to the head when its first turn ends. A seed too long for the link asks the session to run `alog context`.
+
+### Code as a graph
+
+- **Each agent turn in a repo becomes a code node** in the graph that's active (the one following the git branch, else the one in use), when the repo has a memory space with a graph. A repo without one works exactly as before.
+  - The node's title is the prompt's first line, its summary the agent's last message, and its snapshot the turn's commit.
+  - It goes under the head when the session is on the active path, so the head moves forward with the work.
+- **Rewind moves the head.** `alog rewind <turn>` puts the files back and makes that turn's node the head (and its graph the one in use).
+  The nodes after it go inactive, and the next turn, from a new session, branches from it.
+- **Make active or Continue on a code node puts the files back too** (a rewind: unsaved changes are saved first, and it's undoable).
+  - The CLI shows the plan and asks.
+  - The web page lists the files that change and needs an explicit confirmation (`"restore": true`), and refuses while an agent turn is open.
+  - Continue from the head itself doesn't touch files.
+- Continue from a code node opens a new Claude Code session (`claude://code/new`), not a Desktop chat.
 
 ### Graph UI
 
@@ -365,7 +395,7 @@ A context pack is what a new chat receives: Markdown built from the path, root f
   - The actions are Continue here, Make active, Edit and Forget, plus Record a decision and Pin a note at the head, and New space / New graph / Forget graph.
 - **Continue here** moves the head, issues a chat key and returns the `claude://` link and the seed.
   - The page shows them as an "Open in Claude Desktop" link and a "Copy the first message" button. The browser needs the user's click to open the link.
-  - Code nodes are refused until stage 12.
+  - From a code node it puts the files back first (after confirmation) and opens a Claude Code session instead.
 - **Writes are protected** by:
   - a per-run random token, required in the `X-Alog-Token` header on every POST. The page gets it from `GET /api/session`, which other sites can't read (same-origin policy, and no CORS);
   - a JSON body (a plain HTML form can't send one), unknown fields refused, at most 256 KB;
@@ -408,4 +438,4 @@ A context pack is what a new chat receives: Markdown built from the path, root f
 9. ✅ **Graph core:** spaces, nodes, head and active path, make active, forget (whole subtree), context pack and fingerprint, CLI (`alog space`, `alog node`, `alog context`), with tests proving reads never leave the path
 10. ✅ **Claude Desktop:** MCP tools with chat keys (`spaces`, `new_graph`, `open_graph`, `context`, `checkpoint`, `decide`, `branch_from`), `alog install claude-desktop`, and `claude://` links to start a new chat from a node
 11. ✅ **Graph UI:** the Memory tab with the tree, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, and suggested decisions from the local model to confirm
-12. **Code as a graph:** rewind moves the head and the next turn branches from it, inactive code branches, true forget in the shadow repo (subtree, notes rewritten, events scrubbed, gc), and the Claude Code prompt guard
+12. ✅ **Code as a graph:** rewind moves the head and the next turn branches from it, inactive code branches, true forget in the shadow repo (subtree, notes rewritten, events scrubbed, gc), and the Claude Code prompt guard

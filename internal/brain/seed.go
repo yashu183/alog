@@ -31,3 +31,24 @@ func Seed(p Pack, key string) string {
 func NewChatURL(text string) string {
 	return "claude://claude.ai/new?q=" + strings.ReplaceAll(url.QueryEscape(text), "+", "%20")
 }
+
+// CodeSeed is the first message of a new Claude Code session continuing a
+// repo graph. alog's hooks bind the session to the head when it starts, so it
+// needs no key. When the context is too long for a link, the session is asked
+// to load it with `alog context`.
+func CodeSeed(p Pack) string {
+	footer := fmt.Sprintf("\n---\nThis session continues the alog graph %q. alog records each of your turns in it. "+
+		"Use only the context above as prior context.\n", p.Graph)
+	full := p.Markdown + footer
+	if len(full) <= SeedLimit {
+		return full
+	}
+	return fmt.Sprintf("Continue my alog graph %q. First run `alog context` in this folder, "+
+		"and use only what it prints as prior context.\n", p.Graph)
+}
+
+// NewCodeURL opens a new Claude Code session in folder with text prefilled.
+func NewCodeURL(text, folder string) string {
+	q := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
+	return "claude://code/new?q=" + q(text) + "&folder=" + q(folder)
+}

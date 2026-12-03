@@ -271,16 +271,27 @@ func (e *Engine) finishTurn(s *store.SessionState, summary string, ts time.Time,
 	s.LastCommit = hash
 	s.Last = n
 	s.Current = record.Note{}
-	if err == nil && hash != "" && e.OnTurnEnd != nil {
+	if err != nil || hash == "" {
+		return err
+	}
+	linkErr := e.linkTurn(s, hash, n) // a graph problem never loses the snapshot
+	if e.OnTurnEnd != nil {
 		e.OnTurnEnd(hash, n)
 	}
-	return err
+	return linkErr
 }
 
 // SetExtracted replaces the inferred decisions on the turn snapshotted as hash
 // with ds, keeping the ones the agent logged itself, and records which
 // extractor ran. Each new decision is also appended to the event log.
 func (e *Engine) SetExtracted(hash, extractor string, ds []event.DecisionPayload) error {
+	return e.SetExtractedTurn(hash, record.Note{}, extractor, ds)
+}
+
+// SetExtractedTurn is SetExtracted for a turn whose record was read earlier
+// (n). If a forget rewrote the history meanwhile, the turn is found again by
+// its session and number. If it was forgotten, there is nothing to save.
+func (e *Engine) SetExtractedTurn(hash string, n record.Note, extractor string, ds []event.DecisionPayload) error {
 	unlock, err := e.Store.Lock()
 	if err != nil {
 		return err
@@ -288,10 +299,17 @@ func (e *Engine) SetExtracted(hash, extractor string, ds []event.DecisionPayload
 	defer unlock()
 
 	entry, err := e.Repo.Entry(hash)
+	if err != nil && n.Session != "" && n.Turn > 0 {
+		found, ferr := e.findTurn(n.Session, n.Turn)
+		if ferr != nil || found == nil {
+			return ferr
+		}
+		entry, hash, err = *found, found.Hash, nil
+	}
 	if err != nil {
 		return err
 	}
-	n := record.Parse(entry.Note)
+	n = record.Parse(entry.Note)
 	if n.Kind != record.Turn {
 		return fmt.Errorf("%s is not an agent turn", shortHash(hash))
 	}
@@ -332,6 +350,21 @@ func (e *Engine) SetExtracted(hash, extractor string, ds []event.DecisionPayload
 		return e.Store.SaveSession(s)
 	}
 	return nil
+}
+
+// findTurn finds a session's turn in the history, or nil if it isn't there.
+func (e *Engine) findTurn(session string, turn int) (*shadow.Entry, error) {
+	entries, err := e.Repo.Log(0)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		n := record.Parse(entries[i].Note)
+		if n.Kind == record.Turn && n.Session == session && n.Turn == turn {
+			return &entries[i], nil
+		}
+	}
+	return nil, nil
 }
 
 func shortHash(h string) string {

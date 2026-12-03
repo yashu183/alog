@@ -155,11 +155,19 @@ func cmdRewind(args []string) error {
 		undo = res.Saved
 	}
 	if *asJSON {
-		return printJSON(map[string]any{"done": true, "written": orEmpty(res.Written), "deleted": orEmpty(res.Deleted),
-			"undo": undo, "snapshot": res.Commit})
+		out := map[string]any{"done": true, "written": orEmpty(res.Written), "deleted": orEmpty(res.Deleted),
+			"undo": undo, "snapshot": res.Commit}
+		if res.Node != nil {
+			out["head"] = res.Node.ID
+		}
+		return printJSON(out)
 	}
 	fmt.Printf("\nRewound: %d %s restored or reverted, %d deleted.\n", len(res.Written), plural(len(res.Written), "file", "files"), len(res.Deleted))
 	fmt.Printf("Undo with: alog rewind %s\n", short(undo))
+	if res.Node != nil {
+		fmt.Printf("The memory graph continues from %q now: the next turn branches from it.\n", res.Node.Title)
+		fmt.Println("  Sessions still on the old branch are asked to start a new one (alog open, or run claude again).")
+	}
 	return nil
 }
 

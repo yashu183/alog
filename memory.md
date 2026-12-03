@@ -315,6 +315,27 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - **`alog web` runs outside a project** (Memory tab only), since ideation needs no repo.
 - **The tab is called Memory**, not Graph, because that's what it shows the user.
 
+### 2026-12-03: Step 12 decisions (code as a graph)
+
+- **The shadow history stays one straight line.** Branches live only in the memory graph, which maps code nodes to snapshots.
+  - Rewind keeps working as before (a new commit), and nothing else in alog had to learn about branches.
+- **Forget drops commits by re-parenting.** Each snapshot is a full tree, so the later commits keep byte-identical files and only their hashes change.
+  - Ownership: walking oldest first, a commit belongs to the code node of the turn before it, and a rewind moves ownership to its target.
+  - So the gap saved by a rewind (which holds the abandoned branch's files) goes with that branch.
+- **Forget refuses while the files on disk are on that branch** (the head is in the subtree, or the newest snapshot would be dropped).
+  - The alternative, rewinding automatically, would have to save the current files first, and that save would itself hold the content being forgotten.
+- **Plain `Space.Forget` refuses code nodes** (`ErrHasCode`), so no code path can delete the nodes and leave the snapshots behind.
+- **A session is bound to a node in its session record**, set when its turn ends, not when its prompt arrives.
+  - A session with no node yet is never blocked: it starts at the head.
+- **Sessions without the guard (Cursor, `alog run`, `guard: off`) go on their own branch** when behind. Their turns are recorded, but the head never moves, so nothing reaches the active branch.
+  - A session whose node was forgotten stays out of the graph: it built on deleted content.
+- **The guard blocks with `{"decision": "block", "reason": …}`** and the reason carries a `claude://code/new` link seeded from the head. The blocked prompt isn't recorded.
+- **Code sessions get no chat key.** The hooks bind them, so the seed is just the context.
+- **The web view needs an explicit `"restore": true`** to move files. The page shows the files that change first. Continue from the head itself never touches files.
+- **Graphs follow a git branch only if created with `--branch`.** A new branch doesn't create a graph automatically, since that would surprise people who branch a lot.
+- **Found during the end-to-end run:** a background extraction still running when a forget rewrote the history failed on the kept turn's old hash.
+  - `SetExtractedTurn` now finds the turn again by session and number, or saves nothing if it was forgotten.
+
 ---
 
 ## Progress
@@ -431,6 +452,27 @@ My design calls (details in DESIGN.md, "Memory graph"):
   - After forgetting 5 nodes, no text from them was left on disk, and the chat key and suggestion files were gone. The console was clean.
   - In this repo, the timeline was unchanged and both tabs showed.
 
+### 2026-12-03: Step 12 (code as a graph) ✅ done and verified
+- **New and changed code:**
+  - `internal/shadow/rewrite.go`: `Drop` (re-parent the main line, rebase step chains, delete refs, rebuild notes with hashes updated) and `Purge` (reflog expire, gc).
+  - `internal/engine/graph.go`: turns linked as code nodes, `CheckSession`, `moveHeadTo` (on rewind), `ActivateNode`, `ForgetNodes`, `ForgetGraph`, and `purge` (ownership walk, events, sessions, index).
+  - `internal/brain/code.go`: `AddCode` (adds off the head for sessions that are behind), `NodeBySnapshot`, `CodeNodes`, `RemapSnapshots`, `ErrHasCode`, and `ForgetCode` / `ForgetGraphCode`.
+  - `brain.CodeSeed` and `NewCodeURL`, the `guard` setting, the session's `graph` / `node`, and `Store.ReplaceEvents`.
+  - CLI: the prompt guard in `alog hook claude-code`. `node use`, `open` and `graph forget` / `node forget` handle code nodes. `rewind` reports the head. `open --code`.
+  - Web: restore plans, `restore: true`, Claude Code links, and forget through the engine.
+- **Tests:**
+  - shadow: drop and purge leave no trace of the forgotten file or prompt in any object, keep D's tree identical, notes follow their commits, and a kept step chain is rebased.
+  - engine: the A → B → C example in code, with rewind to B, s1 behind, s2 writing D from B, s1 without the guard writing E on its own branch, and Make active C restoring its file.
+    - Forget is refused while the files are on C. After going back to D, forget C clears objects, notes, events, the session's last turn and the index, D still resolves, and s1 stays blocked and out of the graph.
+  - engine: extraction finishing after a forget saves on the right turn, or nothing.
+  - cmd: the guard's block JSON (with a seed of A only, and the right folder), new sessions never blocked, and warn mode.
+  - web: restore needs confirmation, Continue gives a `claude://code/new` link without B's content, forget through the engine, and forgetting the branch on disk gets 409.
+- **End to end with the real binary** in a scratch git repo, with Claude-Code-shaped hook payloads:
+  - three turns, then `alog rewind 2`: the head moved and the tree showed the inactive turn.
+  - The old session's next prompt got the block JSON (and wasn't recorded), and a new session branched from turn 2.
+  - In headless Chrome: the code node page, the restore confirmation listing `revert store.go`, and forget through the UI.
+  - Afterwards the Redis file was in 0 shadow objects and the kept turn's file in 1. The cookies node now points at its rewritten snapshot.
+
 ---
 
 ## Known limits / open issues
@@ -460,6 +502,11 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - The timeline in the web view is read-only on purpose: no rewind or fork buttons. Restoring happens in the CLI or the editor extension, which both confirm (the extension twice). Only the Memory tab writes.
 - "Look for decisions" holds the request open while the model runs (up to the extract timeout, ~1 min with thinking on). Background suggestions after an MCP checkpoint are lost if Claude Desktop quits mid-run.
 - The page can't tell whether Claude Desktop actually opened the `claude://` link. The head has already moved by then, which is the point of Continue.
+- `claude://code/new?q=…&folder=…` comes from the support article, not tried in a live Claude Code (not installed on this Mac). Running `claude` in the folder works as a fallback, since new sessions start at the head.
+- Forget can't reach content outside alog: Claude Code's transcripts, the agent's memory, or files the agent copied elsewhere. If a file from a forgotten branch was copied by hand into the active branch, it stays (it's part of the kept snapshots).
+- Forgetting rewrites every later snapshot's hash. Old hashes in notes you copied elsewhere, the editor extension's open views, or a fork's baseline (`forked from …@hash`) stop resolving.
+- Cursor and `alog run` have no prompt guard: their turns after a rewind go on their own inactive branch, but the agent itself isn't stopped.
+- With two sessions working at once on the same graph, each turn goes under the head at the time, so their turns interleave in one line (same limit as the shared folder).
 - The extension was tested against a mocked VS Code API, not yet in a live window. Each tracked workspace folder starts one `alog web` process while the window is open.
 - The line annotation runs `alog why` (one `git blame` of a line) per cursor move after 250 ms, cached per document version. Fine for normal files, but it may lag on huge files.
 
@@ -477,4 +524,4 @@ My design calls (details in DESIGN.md, "Memory graph"):
 9. ✅ Graph core: spaces, nodes, head and active path, make active, forget (subtree), context pack and fingerprint, CLI, path-isolation tests
 10. ✅ Claude Desktop: MCP `spaces` / `context` / `checkpoint` / `decide` with write guards, `alog install claude-desktop`, `claude://` new-chat links
 11. ✅ Graph UI: Memory tab, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, confirm suggested decisions
-12. Code as a graph: rewind branches, inactive code branches, true forget in the shadow repo, Claude Code prompt guard
+12. ✅ Code as a graph: rewind branches, inactive code branches, true forget in the shadow repo, Claude Code prompt guard

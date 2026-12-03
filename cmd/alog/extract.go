@@ -195,7 +195,7 @@ func extractOne(ctx context.Context, eng *engine.Engine, cfg config.Config, e sh
 		return res, err
 	}
 	if save {
-		err = eng.SetExtracted(e.Hash, res.Extractor, res.Decisions)
+		err = eng.SetExtractedTurn(e.Hash, n, res.Extractor, res.Decisions)
 	}
 	return res, err
 }

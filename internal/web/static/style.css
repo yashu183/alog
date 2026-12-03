@@ -275,3 +275,5 @@ ul.gone { background: var(--panel); border-radius: 8px; padding: 8px 12px 8px 2e
 .pathline a.cur { font-weight: 600; }
 .remembers { max-height: 520px; }
 .gnote { margin-top: 32px; }
+.warn-box { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 12px; padding: 18px 20px; }
+.warn-box ul { padding-left: 1.3em; }

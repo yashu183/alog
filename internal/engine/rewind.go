@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+
+	"alog/internal/brain"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +62,9 @@ type RewindResult struct {
 	Commit  string   // the rewind snapshot
 	Written []string // files put back
 	Deleted []string // files removed (they didn't exist at the target)
+	// Node is the memory-graph node that is the head now: the code node of
+	// the target's turn. Nil when the target isn't in the graph.
+	Node *brain.Node
 }
 
 // Rewind puts the project's files back as they were at snapshot target.
@@ -85,7 +90,10 @@ func (e *Engine) Rewind(target string) (RewindResult, error) {
 		short = short[:7]
 	}
 	msg := fmt.Sprintf("Rewind to %s\n\nFiles put back as they were at snapshot %s.\n\nAlog-Kind: rewind\nAlog-Target: %s\n", short, target, target)
-	res.Commit, err = e.commit(msg, alogAuthor, true, record.Note{Kind: record.Rewind, Target: target, EndedAt: now, GitAfter: e.gitRef()})
+	if res.Commit, err = e.commit(msg, alogAuthor, true, record.Note{Kind: record.Rewind, Target: target, EndedAt: now, GitAfter: e.gitRef()}); err != nil {
+		return res, err
+	}
+	res.Node, err = e.moveHeadTo(target)
 	return res, err
 }
 

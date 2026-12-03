@@ -130,6 +130,25 @@ in `log` and `show` (`⚠ git push`, `deploy`, `database write`, external MCP to
 For finer steps, set `"snapshot": "step"` in `.alog/config.json`: every tool call that changes files
 gets its own snapshot, reachable as `alog show 7.3` / `alog rewind 7.3`.
 
+### Code as a graph
+
+Start a graph in the repo (`alog graph new login`, or **New graph** in the web view's Memory tab). From then on,
+each agent turn is a node in it, and going back makes a real branch:
+
+```bash
+alog rewind 2         # files back to turn 2, which becomes the head: later turns go inactive
+alog tree             # ● Add a login form → ● Validate the password ┬ ○ Store sessions in Redis
+                      #                                           └ ◉ Store sessions in cookies
+alog node use <id>    # make another turn active: its files come back (it shows what changes, and asks)
+alog node forget <id> # delete that branch: its snapshots, notes, events and index entries, for good
+```
+
+- **The guard:** a Claude Code session whose turn is no longer on the active path is stopped at its next prompt.
+  It gets a link to a new session from the head, so its old context can't leak into the new branch.
+  Set `"guard": "warn"` in `.alog/config.json` to only warn.
+- **Forget** refuses while the files on disk are on the branch being forgotten. Make another node active first.
+  alog can't delete Claude Code's own transcripts (`~/.claude/projects`), so delete those sessions there if needed.
+
 ## Memory graph: what the agent remembers
 
 For ideation as much as code. A **space** is a topic (or this repo).
@@ -183,6 +202,7 @@ alog install claude-desktop        # then restart Claude Desktop
 - **The tree:** ◉ the head, ● the active path, ○ inactive branches (greyed).
 - **What it remembers:** for any node, exactly what a chat continuing from there would get.
 - **Continue here:** the head moves there, and a new Claude Desktop chat is ready to open, with only that path as context.
+  From a code node, the files go back first (it lists them and asks) and a new Claude Code session opens instead.
 - **Make active**, **Edit** (the old text isn't kept), and **Forget** (it lists everything that goes, then asks you to type `forget`).
 - **Record a decision** or **Pin a note** at the head.
 - **Suggested decisions:** after each checkpoint, the local model (Ollama) reads it and proposes the decisions you made.

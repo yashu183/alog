@@ -15,6 +15,8 @@ import (
 	"alog/internal/adapter/claudecode"
 	"alog/internal/adapter/cursor"
 	"alog/internal/adapter/hookio"
+	"alog/internal/brain"
+	"alog/internal/config"
 	"alog/internal/engine"
 	"alog/internal/event"
 	"alog/internal/history"
@@ -77,9 +79,10 @@ Memory graph (ideation and code; --space S picks a space, --graph G a graph):
                              independent copy into another graph
   alog context [node] [--json]
                              what a new chat from there would know (active path only)
-  alog open [node] [--print | --seed]
+  alog open [node] [--print | --seed] [--code]
                              new Claude Desktop chat from there (default: the head),
-                             prefilled with what it remembers and a chat key
+                             prefilled with what it remembers and a chat key; from a
+                             code node, a new Claude Code session (files put back first)
 
   alog install <agent> [--shared | --global | --print]
                              hook alog into an agent (claude-code, cursor)
@@ -235,10 +238,51 @@ func handle(ev event.Event, dir string) error {
 	return nil
 }
 
+// guardPrompt is Claude Code's prompt guard. When the session's node is no
+// longer on the active path of the project's memory graph, it blocks the
+// prompt (or warns, with "guard": "warn") and offers a new session from the
+// head. It reports whether the prompt was blocked. Problems in alog never block.
+func guardPrompt(ev event.Event) bool {
+	dir := ev.Cwd
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	eng, err := engine.Open(dir)
+	if err != nil {
+		return false
+	}
+	cfg, _ := config.Load(eng.Store.Dir())
+	if cfg.Guard == config.GuardOff {
+		return false
+	}
+	c, err := eng.CheckSession(ev.Session)
+	if err != nil {
+		eng.LogError(err)
+		return false
+	}
+	if !c.Behind {
+		return false
+	}
+	msg := "alog: " + c.Reason + ". Its history holds a branch you moved away from."
+	if pack, err := c.Space.Context(c.Graph.ID, c.Head); err == nil {
+		msg += "\nStart a new session from the head, with only what the graph remembers up to there:\n  " +
+			brain.NewCodeURL(brain.CodeSeed(pack), eng.Store.Root) +
+			"\nor run `claude` again in this folder (a new session starts at the head)."
+	}
+	out := json.NewEncoder(os.Stdout)
+	out.SetEscapeHTML(false) // keep the link's "&" readable
+	if cfg.Guard == config.GuardWarn {
+		_ = out.Encode(map[string]string{"systemMessage": msg})
+		return false
+	}
+	_ = out.Encode(map[string]string{"decision": "block", "reason": msg})
+	return true
+}
+
 // cmdHook is what an agent's hooks run. It never fails. It writes to stdout
-// only what the agent requires: nothing for Claude Code (which adds a
-// UserPromptSubmit hook's stdout to the agent's context), and Cursor's
-// {"continue":true} for beforeSubmitPrompt.
+// only what the agent requires: for Claude Code nothing (it adds a
+// UserPromptSubmit hook's stdout to the agent's context) except the guard's
+// JSON answer, and Cursor's {"continue":true} for beforeSubmitPrompt.
 func cmdHook(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: alog hook <agent>")
@@ -255,6 +299,9 @@ func cmdHook(args []string) error {
 		if err == nil {
 			var ev *event.Event
 			ev, err = claudecode.Translate(raw)
+			if err == nil && ev != nil && ev.Kind == event.Prompt && guardPrompt(*ev) {
+				return nil // blocked: the prompt never runs, so there's no turn to record
+			}
 			if err == nil && ev != nil {
 				err = handle(*ev, "")
 			}

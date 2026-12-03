@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"alog/internal/brain"
+	"alog/internal/engine"
 	"alog/internal/extract"
 )
 
@@ -74,6 +75,15 @@ func (s *Server) space(ref string, create bool) (*brain.Space, error) {
 		return nil, fmt.Errorf("space %q: %w", ref, brain.ErrNotFound)
 	}
 	return brain.OpenSpace(filepath.Join(brain.SpacesDir(s.Home), ref))
+}
+
+// engine is the project engine when the URL names the project's space: code
+// nodes live in its shadow repo.
+func (s *Server) engine(r *http.Request) *engine.Engine {
+	if r.PathValue("space") == repoRef {
+		return s.Eng
+	}
+	return nil
 }
 
 func (s *Server) graph(r *http.Request) (*brain.Space, brain.Graph, error) {
@@ -193,7 +203,32 @@ func (s *Server) apiNode(w http.ResponseWriter, r *http.Request) {
 	} else if active {
 		status = "active"
 	}
-	reply(w, map[string]any{"node": n, "status": status, "remembers": pack, "subtree": sub})
+	out := map[string]any{"node": n, "status": status, "remembers": pack, "subtree": sub}
+	if eng := s.engine(r); eng != nil && n.Kind == brain.Code && n.Snapshot != "" {
+		out["restore"] = restorePlan(eng, n.Snapshot)
+	}
+	reply(w, out)
+}
+
+// restorePlan is what putting the files back to a snapshot would change.
+func restorePlan(eng *engine.Engine, snapshot string) map[string]any {
+	plan := map[string]any{"files": []string{}, "unsaved": false, "agents": 0}
+	head, err := eng.Repo.Head()
+	if err != nil {
+		return plan
+	}
+	if changes, err := eng.Repo.Diff(head, snapshot); err == nil {
+		files := []string{}
+		for _, c := range changes {
+			files = append(files, c[0]+" "+c[1])
+		}
+		plan["files"] = files
+	}
+	plan["unsaved"], _ = eng.Repo.Dirty()
+	if open, err := eng.OpenTurns(); err == nil {
+		plan["agents"] = len(open)
+	}
+	return plan
 }
 
 // ---------------------------------------------------------------------------
@@ -297,22 +332,32 @@ func (s *Server) apiAdd(w http.ResponseWriter, r *http.Request) {
 	reply(w, map[string]any{"node": n})
 }
 
-// chat starts a new Claude Desktop chat at tip: a key for it and its seed.
-// The page shows the link for the user to click, and the seed to copy.
-func (s *Server) chat(w http.ResponseWriter, sp *brain.Space, g brain.Graph, tip, prevHead string) {
-	key, err := sp.IssueKey(g.ID, tip, "web")
-	if err != nil {
-		failErr(w, err)
-		return
-	}
+// chat starts a new chat at tip: a Claude Desktop chat with its own key, or,
+// from a code node, a Claude Code session in the project (alog's hooks bind
+// it to the head). The page shows the link for the user to click, and the
+// seed to copy.
+func (s *Server) chat(w http.ResponseWriter, eng *engine.Engine, sp *brain.Space, g brain.Graph, tip, prevHead string) {
 	pack, err := sp.Context(g.ID, tip)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	seed := brain.Seed(pack, key)
+	var seed, link, app string
+	if n, err := sp.Node(g.ID, tip); err == nil && n.Kind == brain.Code && eng != nil {
+		seed = brain.CodeSeed(pack)
+		link, app = brain.NewCodeURL(seed, eng.Store.Root), "code"
+	} else {
+		key, err := sp.IssueKey(g.ID, tip, "web")
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		seed = brain.Seed(pack, key)
+		link, app = brain.NewChatURL(seed), "desktop"
+	}
 	reply(w, map[string]any{
-		"link":       brain.NewChatURL(seed),
+		"app":        app,
+		"link":       link,
 		"seed":       seed,
 		"remembered": len(pack.Path),
 		"short_seed": !strings.HasPrefix(seed, pack.Markdown), // too long for a link: Claude loads it with the key
@@ -327,47 +372,62 @@ func (s *Server) apiOpenHead(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	if g.Head != "" {
-		if n, err := sp.Node(g.ID, g.Head); err == nil && n.Kind == brain.Code {
-			fail(w, errCodeChat, http.StatusBadRequest)
-			return
-		}
-	}
-	s.chat(w, sp, g, g.Head, g.Head)
+	s.chat(w, s.engine(r), sp, g, g.Head, g.Head)
 }
 
-var errCodeChat = errors.New("continuing from a code snapshot in a new Claude Code session comes in a later version: use alog rewind for now")
+// moveHead makes a node the head. A code node also puts the project's files
+// back to its snapshot, which the page must confirm with "restore": true.
+func (s *Server) moveHead(w http.ResponseWriter, r *http.Request) (*brain.Space, brain.Graph, brain.Node, string, bool) {
+	var a struct {
+		Restore bool `json:"restore"`
+	}
+	if err := readBody(r, &a); err != nil {
+		fail(w, err, http.StatusBadRequest)
+		return nil, brain.Graph{}, brain.Node{}, "", false
+	}
+	sp, g, n, err := s.node(r)
+	if err != nil {
+		failErr(w, err)
+		return nil, g, n, "", false
+	}
+	if n.Kind != brain.Code || n.ID == g.Head { // the head's files are already the ones on disk
+		prev, err := sp.Activate(g.ID, n.ID)
+		if err != nil {
+			failErr(w, err)
+			return nil, g, n, "", false
+		}
+		return sp, g, n, prev, true
+	}
+	eng := s.engine(r)
+	if eng == nil {
+		fail(w, errors.New("code snapshots can only be restored with alog web started in their project"), http.StatusBadRequest)
+		return nil, g, n, "", false
+	}
+	if !a.Restore {
+		fail(w, errors.New("this puts the project's files back to that snapshot: confirm it first"), http.StatusConflict)
+		return nil, g, n, "", false
+	}
+	if _, err := eng.ActivateNode(sp, g.ID, n.ID); err != nil {
+		failErr(w, err)
+		return nil, g, n, "", false
+	}
+	return sp, g, n, g.Head, true
+}
 
 // apiContinue is "Continue here": the node becomes the head (later nodes turn
 // inactive) and a new chat starts from it, with only its path as context.
 func (s *Server) apiContinue(w http.ResponseWriter, r *http.Request) {
-	sp, g, n, err := s.node(r)
-	if err != nil {
-		failErr(w, err)
+	sp, g, n, prev, ok := s.moveHead(w, r)
+	if !ok {
 		return
 	}
-	if n.Kind == brain.Code {
-		fail(w, errCodeChat, http.StatusBadRequest)
-		return
-	}
-	prev, err := sp.Activate(g.ID, n.ID)
-	if err != nil {
-		failErr(w, err)
-		return
-	}
-	s.chat(w, sp, g, n.ID, prev)
+	s.chat(w, s.engine(r), sp, g, n.ID, prev)
 }
 
 // apiActivate is "Make active": the node becomes the head, without a new chat.
 func (s *Server) apiActivate(w http.ResponseWriter, r *http.Request) {
-	sp, g, n, err := s.node(r)
-	if err != nil {
-		failErr(w, err)
-		return
-	}
-	prev, err := sp.Activate(g.ID, n.ID)
-	if err != nil {
-		failErr(w, err)
+	_, _, n, prev, ok := s.moveHead(w, r)
+	if !ok {
 		return
 	}
 	reply(w, map[string]any{"head": n.ID, "prev_head": prev})
@@ -434,13 +494,18 @@ func (s *Server) apiForget(w http.ResponseWriter, r *http.Request) {
 		fail(w, errors.New("the graph changed since you looked: review what will be forgotten again"), http.StatusConflict)
 		return
 	}
-	gone, err := sp.Forget(g.ID, n.ID)
+	res := engine.ForgetResult{}
+	if eng := s.engine(r); eng != nil {
+		res, err = eng.ForgetNodes(sp, g.ID, n.ID)
+	} else {
+		res.Nodes, err = sp.Forget(g.ID, n.ID)
+	}
 	if err != nil {
 		failErr(w, err)
 		return
 	}
 	g, _ = sp.Graph(g.ID)
-	reply(w, map[string]any{"forgotten": len(gone), "head": g.Head})
+	reply(w, map[string]any{"forgotten": len(res.Nodes), "snapshots": res.Commits, "head": g.Head})
 }
 
 // apiForgetGraph deletes a whole graph. The page sends the graph's name, typed
@@ -460,7 +525,12 @@ func (s *Server) apiForgetGraph(w http.ResponseWriter, r *http.Request) {
 		fail(w, fmt.Errorf("type the graph's name, %q, to forget it", g.Name), http.StatusBadRequest)
 		return
 	}
-	if err := sp.ForgetGraph(g.ID); err != nil {
+	if eng := s.engine(r); eng != nil {
+		_, err = eng.ForgetGraph(sp, g.ID)
+	} else {
+		err = sp.ForgetGraph(g.ID)
+	}
+	if err != nil {
 		failErr(w, err)
 		return
 	}
@@ -539,7 +609,8 @@ func failErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, brain.ErrNotFound):
 		fail(w, err, http.StatusNotFound)
-	case errors.Is(err, brain.ErrStale), errors.Is(err, brain.ErrSourceInactive), errors.Is(err, brain.ErrExists):
+	case errors.Is(err, brain.ErrStale), errors.Is(err, brain.ErrSourceInactive), errors.Is(err, brain.ErrExists),
+		errors.Is(err, engine.ErrAgentWorking), errors.Is(err, engine.ErrOnDisk), errors.Is(err, brain.ErrHasCode):
 		fail(w, err, http.StatusConflict)
 	default:
 		fail(w, err, http.StatusBadRequest)

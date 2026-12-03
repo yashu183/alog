@@ -442,8 +442,21 @@ func (s *Space) Rename(gid, name string) (Graph, error) {
 	return g, s.saveGraph(g)
 }
 
-// ForgetGraph deletes a graph and every node in it.
+// ForgetGraph deletes a graph and every node in it. A graph with code
+// snapshots is refused (ErrHasCode): the engine forgets it with ForgetGraphCode.
 func (s *Space) ForgetGraph(gid string) error {
+	nodes, err := s.Nodes(gid)
+	if err != nil {
+		return err
+	}
+	if hasCode(nodes) {
+		return ErrHasCode
+	}
+	return s.ForgetGraphCode(gid)
+}
+
+// ForgetGraphCode is ForgetGraph for a graph that may hold code nodes.
+func (s *Space) ForgetGraphCode(gid string) error {
 	unlock, err := s.lock()
 	if err != nil {
 		return err
@@ -706,8 +719,20 @@ func (s *Space) Subtree(gid, nid string) ([]Node, error) {
 }
 
 // Forget deletes a node and every node under it. If the head was among them,
-// the head moves to the node's parent. It returns what was deleted.
+// the head moves to the node's parent. It returns what was deleted. Code
+// snapshots are refused (ErrHasCode): the engine forgets those, with
+// ForgetCode, after deleting them from the shadow repo.
 func (s *Space) Forget(gid, nid string) ([]Node, error) {
+	return s.forget(gid, nid, false)
+}
+
+// ForgetCode is Forget for a subtree that may hold code nodes. Only the
+// engine calls it, once their snapshots are gone from the shadow repo.
+func (s *Space) ForgetCode(gid, nid string) ([]Node, error) {
+	return s.forget(gid, nid, true)
+}
+
+func (s *Space) forget(gid, nid string, code bool) ([]Node, error) {
 	unlock, err := s.lock()
 	if err != nil {
 		return nil, err
@@ -720,6 +745,9 @@ func (s *Space) Forget(gid, nid string) ([]Node, error) {
 	gone, err := s.Subtree(gid, nid)
 	if err != nil {
 		return nil, err
+	}
+	if !code && hasCode(gone) {
+		return nil, ErrHasCode
 	}
 	headGone := false
 	for _, n := range gone {
