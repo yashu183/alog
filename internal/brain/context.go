@@ -1,0 +1,129 @@
+package brain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// Pack is what a new chat receives: everything remembered on one path.
+type Pack struct {
+	Space       string `json:"space"`
+	Graph       string `json:"graph"`
+	GraphID     string `json:"graph_id"`
+	Node        string `json:"node"` // the node the pack ends at
+	Head        string `json:"head"`
+	Path        []Node `json:"path"` // root first
+	Fingerprint string `json:"fingerprint"`
+	Markdown    string `json:"markdown"`
+}
+
+// Context builds the pack for a node on the active path (the head when nid is
+// empty). It reads only that node and its ancestors, so nothing from another
+// branch or graph can be in it. A node off the active path is refused: make it
+// active first, which is a deliberate choice.
+func (s *Space) Context(gid, nid string) (Pack, error) {
+	g, err := s.loadGraph(gid)
+	if err != nil {
+		return Pack{}, err
+	}
+	if nid == "" {
+		nid = g.Head
+	}
+	p := Pack{Space: s.Info.Name, Graph: g.Name, GraphID: g.ID, Node: nid, Head: g.Head}
+	if nid == "" {
+		p.Fingerprint = Fingerprint(nil)
+		p.Markdown = render(p)
+		return p, nil
+	}
+	active, err := s.ActivePath(gid)
+	if err != nil {
+		return Pack{}, err
+	}
+	end := -1
+	for i, n := range active {
+		if n.ID == nid {
+			end = i
+		}
+	}
+	if end < 0 {
+		if _, err := s.loadNode(gid, nid); err != nil {
+			return Pack{}, err
+		}
+		return Pack{}, fmt.Errorf("node %s is %w of graph %q (head %s): make it active first (alog node use %s)", nid, ErrInactive, g.Name, g.Head, nid)
+	}
+	p.Path = active[:end+1]
+	p.Fingerprint = Fingerprint(p.Path)
+	p.Markdown = render(p)
+	return p, nil
+}
+
+// Fingerprint identifies the exact content of a path: the ids and remembered
+// text of every node on it, in order. Editing any of them changes it.
+func Fingerprint(path []Node) string {
+	type part struct {
+		ID        string   `json:"id"`
+		Kind      Kind     `json:"kind"`
+		Title     string   `json:"title"`
+		Summary   string   `json:"summary"`
+		Decision  *Choice  `json:"decision"`
+		Questions []string `json:"questions"`
+		Snapshot  string   `json:"snapshot"`
+	}
+	parts := make([]part, len(path))
+	for i, n := range path {
+		parts[i] = part{n.ID, n.Kind, n.Title, n.Summary, n.Decision, n.Questions, n.Snapshot}
+	}
+	data, _ := json.Marshal(parts)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func render(p Pack) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Context from alog\n\n")
+	fmt.Fprintf(&b, "Space: %s · Graph: %s · Fingerprint: %s\n\n", p.Space, p.Graph, p.Fingerprint)
+	if len(p.Path) == 0 {
+		b.WriteString("This graph is new: nothing is remembered yet. Start fresh, with no prior context.\n\n")
+	} else {
+		b.WriteString("This is everything remembered on this line of thinking, oldest first. ")
+		b.WriteString("Treat it as the only prior context: nothing from other chats, branches or graphs applies.\n\n")
+		for i, n := range p.Path {
+			fmt.Fprintf(&b, "## %d. %s\n", i+1, n.Title)
+			fmt.Fprintf(&b, "_%s · %s_\n\n", n.Kind, n.ID)
+			if n.Summary != "" {
+				b.WriteString(n.Summary + "\n\n")
+			}
+			if d := n.Decision; d != nil {
+				fmt.Fprintf(&b, "**Decided:** %s\n", d.Choice)
+				if len(d.Rejected) > 0 {
+					fmt.Fprintf(&b, "**Rejected:** %s\n", strings.Join(d.Rejected, " · "))
+				}
+				if d.Why != "" {
+					fmt.Fprintf(&b, "**Why:** %s\n", d.Why)
+				}
+				b.WriteString("\n")
+			}
+			if n.Snapshot != "" {
+				fmt.Fprintf(&b, "Code snapshot: %s\n\n", n.Snapshot)
+			}
+			if len(n.Questions) > 0 {
+				b.WriteString("Open questions:\n")
+				for _, q := range n.Questions {
+					fmt.Fprintf(&b, "- %s\n", q)
+				}
+				b.WriteString("\n")
+			}
+		}
+	}
+	b.WriteString("---\n")
+	parent := "parent " + p.Node
+	if p.Node == "" {
+		parent = "no parent, since it's the first node"
+	}
+	fmt.Fprintf(&b, "To save progress, call the alog `checkpoint` tool (space %q, graph %q, %s) when the thinking moves forward, ", p.Space, p.Graph, parent)
+	b.WriteString("and `decide` when the user decides something. Use each new node's id as the next parent.\n")
+	return b.String()
+}

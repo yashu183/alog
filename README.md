@@ -130,6 +130,36 @@ in `log` and `show` (`⚠ git push`, `deploy`, `database write`, external MCP to
 For finer steps, set `"snapshot": "step"` in `.alog/config.json`: every tool call that changes files
 gets its own snapshot, reachable as `alog show 7.3` / `alog rewind 7.3`.
 
+## Memory graph: what the agent remembers
+
+For ideation as much as code (Claude Desktop support comes next). A **space** is a topic (or this repo).
+It holds **graphs**, one per idea or feature. A graph is a tree of checkpoints:
+
+```bash
+alog space new "Startup ideas" && export ALOG_SPACE="Startup ideas"
+alog graph new pricing                       # a new graph starts with no context
+alog node add "Freemium model" --summary "Free for individuals, paid for teams"
+alog node add --decide "Charge per seat" --rejected "usage-based" --why "predictable bills"
+alog node add "Enterprise tier" --question "Is 3x too steep?"
+alog node use <seat-pricing id>              # go back: "Enterprise tier" goes inactive
+alog node add "Team bundles"                 # branches from there
+alog tree
+#   ● n8a4988a6  Freemium model  idea
+#   └─● n31b6fa1d  Seat-based pricing  decision
+#     ├─○ n21973941  Enterprise tier  idea · inactive
+#     └─◉ n9b787bcb  Team bundles  idea · head
+alog context | pbcopy                        # what a new chat from the head knows
+alog node forget <id>                        # deletes it and everything under it, for good
+```
+
+- **The isolation rules hold by construction:**
+  - Context only ever comes from the active path: the head and its ancestors.
+  - Inactive branches and other graphs are never read. `alog context <inactive node>` is refused.
+  - A new node must name the head as its parent, so a stale chat can't write into a branch it isn't on.
+- **Branches can come back:** `alog node use <id>` makes any branch active again.
+- **Forgotten nodes can't:** forgetting deletes the files, and nothing is kept.
+- **Copying across graphs:** `alog node copy <id> --to <graph>` brings a decision into another graph as an independent copy.
+
 ## Decisions, inferred automatically
 
 After each turn, alog asks a local model what the agent decided, using the agent's own words.

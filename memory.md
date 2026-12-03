@@ -233,6 +233,55 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Diffs copy as a patch** (asked for): plain `git` patch text with no Markdown fences, for the whole snapshot and per file. There's also a **Download .patch** link, served by the new `/api/patch/{ref}` as `alog-<hash7>.patch` (attachment).
   - The whole-turn "Copy as Markdown" keeps a ```diff block, since that is a Markdown document.
   - Verified that the downloaded patch reverses cleanly with `git apply -R` (a modified, a deleted and an added file).
+### 2026-12-03: Direction change: alog becomes the agent's brain (memory graph)
+
+The user's brief:
+- Checkpoints aren't only for coding agents. **Ideation** (e.g. in Claude Desktop) needs them too, and everything the user decides should be a checkpoint.
+- History is a **graph**. If you go A → B → C and then back to B to ideate D, a branch forms: A → B → D is active and C is disabled.
+- **Forget:** deleting a node clears that context completely.
+- **Guardrail:** while working in D, nothing from C may be used, and this must be a deterministic check.
+- Start a **new Claude Desktop chat from any node**.
+- Show what the agent remembers, and let the user manage what it remembers and how the thinking evolves.
+- Keep the current coding dashboard.
+
+Decisions (user answers to my questions):
+1. **A node is a checkpoint or decision**, not every message. Claude checkpoints when the idea moves forward, and the user can pin a node by hand.
+2. **Decisions are explicit** (`decide`, or a UI button), **plus local-model suggestions** the user confirms.
+3. **Forgetting a node deletes all its children.** They were built on its content.
+4. **An inactive branch can be made active again.** A deleted node can never come back.
+5. **Code rewinds become real branches** in the same graph.
+6. **The graph is a new tab in `alog web`.** The coding timeline stays.
+
+My design calls (details in DESIGN.md, "Memory graph"):
+- **Guardrails come from what alog serves and accepts, not from asking the model.**
+  - Context is built only by walking parent links.
+  - `context` refuses nodes off the active path.
+  - Writes must name a parent that is the head.
+  - Moving to a node always starts a fresh chat, since a chat's own history can't be edited.
+  - Each context pack carries a fingerprint (hash of its path).
+  - A Claude Code session bound to an inactive branch is blocked at `UserPromptSubmit`.
+- **Claude Desktop** works through MCP (it has no hooks): the tools `spaces`, `context`, `checkpoint` and `decide`.
+  - New chats open with `claude://claude.ai/new?q=<seed>`.
+  - Desktop prefills the seed, and the user reviews and sends it. The text is capped near 14k characters.
+  - Code nodes use `claude://code/new?q=…&folder=…`.
+  - Source: support.claude.com article 14729294, "Open Claude Desktop with a link".
+- **Ideation spaces live in `~/.alog/spaces/<slug>/`**, with one file per node, so forgetting is a real file delete. There's no append-only log for spaces, since that would keep forgotten text.
+- **Forget in a code project** must also:
+  - rewrite the `refs/notes/alog` history (notes keep old blobs otherwise);
+  - scrub the event JSONL and index;
+  - then expire the reflog and run gc.
+- **What alog can't do:**
+  - delete the chat on Anthropic's servers (the UI says so);
+  - control Claude's own cross-chat memory (advise turning it off).
+
+- **Spaces hold many graphs** (follow-up, user said yes to all).
+  - A graph is one feature or idea, with its own root and head, and a new one starts with no context.
+  - Context never crosses graphs, by the same parent-walk rule.
+  - "Copy into this graph" makes an independent copy.
+  - In repo spaces, a graph can link to a git branch.
+  - New graphs come from the UI, the CLI or MCP.
+- **User's caution:** this is not only for coding agents. Ideation in Claude Desktop must work as is, with no repo or git needed. Code is a layer on top.
+
 ---
 
 ## Progress
@@ -295,6 +344,26 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 - **Verification:** `go vet` and `gofmt` clean, all Go tests passing, and the Node tests pass (formatting 4, extension flow 1, run from `go test`).
   - The CLI's JSON was checked by hand in a scratch project. `why --stdin` with a line inserted above still found the right turn.
 - **Installed into this machine's VS Code** (`alog-local.alog@0.1.0`). Not yet seen in a live window: needs a reload of the open VS Code window.
+
+### 2026-12-03: Step 9 (memory graph core) ✅ done and verified
+- **`internal/brain`:** spaces (`~/.alog/spaces/<slug>`, or `<repo>/.alog/brain`), graphs and nodes, one JSON file per node.
+  - Head and active path. `Add` only accepts the head as the parent (`StaleError` says why).
+  - `Activate`, `Edit` (the old text is overwritten), `Subtree` and `Forget` (children first, and the head moves to the parent if it was deleted).
+  - `ForgetGraph`, `Remove` (space), `Copy` (an independent copy at the destination head) and `GraphForBranch`.
+  - Text is redacted, and ids are checked so references can't name paths outside the graph.
+- **`Context` builds the pack by walking parent links from a node on the active path.** It refuses inactive nodes, and gives Markdown plus a 16-hex fingerprint of the path's content.
+- **CLI:** `alog space`, `graph`, `node`, `tree` and `context`.
+  - The space comes from `--space`, then `$ALOG_SPACE`, then the repo alog tracks.
+  - Forget asks you to type `forget`, or takes `--yes`.
+- **Tests:**
+  - the user's A → B → C, back to B, D example, and C made active again;
+  - stale writes rejected;
+  - context equal to exactly the path on 20 random trees;
+  - no context across graphs;
+  - forget leaves none of the text anywhere in the space;
+  - independent copies, a fingerprint that changes on edit, redaction, and path escapes.
+- Tried end to end with the CLI in a scratch `ALOG_HOME`.
+
 ---
 
 ## Known limits / open issues
@@ -336,3 +405,7 @@ Snapshots *are* git commits, just in alog's hidden repo instead of yours:
 6. ✅ `rewind` / `fork`, flags for irreversible actions, the `snapshot = "step"` setting
 7. ✅ Search index (JSON, not SQLite) with `alog search`, and the `alog web` timeline
 8. ✅ Editor extension (VS Code / Cursor): line annotation with prompt, session and decisions, localhost links, a Checkpoints view, restore with two confirmations
+9. ✅ Graph core: spaces, nodes, head and active path, make active, forget (subtree), context pack and fingerprint, CLI, path-isolation tests
+10. Claude Desktop: MCP `spaces` / `context` / `checkpoint` / `decide` with write guards, `alog install claude-desktop`, `claude://` new-chat links
+11. Graph UI: Graph tab, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, confirm suggested decisions
+12. Code as a graph: rewind branches, inactive code branches, true forget in the shadow repo, Claude Code prompt guard

@@ -212,7 +212,12 @@ func (s Store) LogError(err error) {
 // Lock takes an exclusive lock on the store. All writers share one shadow repo,
 // so concurrent hook calls (even from different sessions) are serialised.
 func (s Store) Lock() (unlock func(), err error) {
-	f, err := os.OpenFile(filepath.Join(s.Dir(), "lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	return LockPath(filepath.Join(s.Dir(), "lock"))
+}
+
+// LockPath takes an exclusive lock on the file at path, creating it if needed.
+func LockPath(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}

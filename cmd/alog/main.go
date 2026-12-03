@@ -61,6 +61,22 @@ Usage:
                              changes go quiet
   alog mcp [--dir D]         MCP server with a log_decision tool, for any MCP agent
 
+Memory graph (ideation and code; --space S picks a space, --graph G a graph):
+  alog space new <name> | list | forget <name>
+                             a space holds graphs: a topic (~/.alog/spaces) or this repo
+  alog graph new <name> [--branch B] | list | use <g> | rename <g> <name> | forget <g>
+                             a graph is one line of thinking; a new one starts empty
+  alog tree                  the graph: ◉ head, ● active path, ○ inactive branches
+  alog node add <title> [--summary S] [--question Q] [--decide C --rejected R --why W]
+                             checkpoint at the head (or a decision you made)
+  alog node show|use|edit|forget <node>
+                             use = continue from there (other branches go inactive);
+                             forget deletes it and everything under it, for good
+  alog node copy <node> --to <graph>
+                             independent copy into another graph
+  alog context [node] [--json]
+                             what a new chat from there would know (active path only)
+
   alog install <agent> [--shared | --global | --print]
                              hook alog into an agent (claude-code, cursor)
   alog install vscode [--cursor] [--vsix FILE]
@@ -105,6 +121,16 @@ func main() {
 		err = cmdFork(os.Args[2:])
 	case "mcp":
 		err = cmdMCP(os.Args[2:])
+	case "space":
+		err = cmdSpace(os.Args[2:])
+	case "graph":
+		err = cmdGraph(os.Args[2:])
+	case "node":
+		err = cmdNode(os.Args[2:])
+	case "tree":
+		err = cmdTree(os.Args[2:])
+	case "context":
+		err = cmdContext(os.Args[2:])
 	case "hook":
 		err = cmdHook(os.Args[2:])
 	case "install":
