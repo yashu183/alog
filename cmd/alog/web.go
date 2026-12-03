@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -9,7 +10,10 @@ import (
 	"runtime"
 	"time"
 
+	"alog/internal/brain"
+	"alog/internal/brainmcp"
 	"alog/internal/engine"
+	"alog/internal/store"
 	"alog/internal/web"
 )
 
@@ -20,17 +24,29 @@ func cmdWeb(args []string) error {
 	dir := fs.String("dir", ".", "project directory")
 	_ = fs.Parse(args)
 
-	eng, err := engine.Open(*dir)
+	home, err := brain.Home()
 	if err != nil {
 		return err
 	}
-	srv := &web.Server{Eng: eng}
+	srv := &web.Server{Home: home, Suggest: brainmcp.LocalModel(home)}
+	eng, err := engine.Open(*dir)
+	switch {
+	case err == nil:
+		srv.Eng = eng
+	case errors.Is(err, store.ErrNotInitialized):
+		fmt.Fprintln(os.Stderr, "alog web: no alog project here, so only the memory graphs are shown")
+	default:
+		return err
+	}
 	ln, err := srv.Listen(*port)
 	if err != nil {
 		return fmt.Errorf("%w (try --port 0 for any free port)", err)
 	}
 	url := "http://" + ln.Addr().String() + "/"
-	fmt.Fprintf(os.Stderr, "alog web: %s  (read-only, this machine only; Ctrl-C to stop)\n", url)
+	if srv.Eng == nil {
+		url += "#/g"
+	}
+	fmt.Fprintf(os.Stderr, "alog web: %s  (this machine only; Ctrl-C to stop)\n", url)
 	if *open {
 		openBrowser(url)
 	}

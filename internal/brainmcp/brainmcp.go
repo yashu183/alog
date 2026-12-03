@@ -8,6 +8,7 @@
 package brainmcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,11 +34,13 @@ const Instructions = `alog is the user's memory graph: checkpoints of their thin
 type Opener func(url string) error
 
 // Tools returns the memory-graph tools, working on the spaces under home.
-func Tools(home string, open Opener) []mcp.Tool {
+// After each checkpoint, suggest (when not nil) runs in the background to
+// propose the decisions in it, which the user confirms in the graph view.
+func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
 	if open == nil {
 		open = OpenURL
 	}
-	t := tools{home: home, open: open}
+	t := tools{home: home, open: open, suggest: suggest}
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	list := func(desc string) map[string]any {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
@@ -107,8 +110,9 @@ func Tools(home string, open Opener) []mcp.Tool {
 }
 
 type tools struct {
-	home string
-	open Opener
+	home    string
+	open    Opener
+	suggest Suggester
 }
 
 func decode(args json.RawMessage, v any) error {
@@ -230,6 +234,10 @@ func (t tools) checkpoint(args json.RawMessage, client string) (string, error) {
 	n, err := s.AddAs(g.ID, a.Key, brain.Node{Kind: brain.Idea, Title: a.Title, Summary: a.Summary, Questions: a.OpenQuestions, Source: source(client)})
 	if err != nil {
 		return "", behind(err)
+	}
+	if t.suggest != nil && n.Summary != "" {
+		// Best effort: without the local model there are simply no suggestions.
+		go func() { _, _ = t.suggest(context.Background(), s, g.ID, n.ID) }()
 	}
 	return fmt.Sprintf("Saved checkpoint %s %q in graph %q.", n.ID, n.Title, g.Name), nil
 }

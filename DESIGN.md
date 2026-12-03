@@ -244,7 +244,7 @@ Google, Stripe, JWT, Bearer), private key blocks, passwords in URLs, and `passwo
 assignments. Replacements keep JSON valid. Notes and commit messages are built from redacted events, and
 text sent to the model is redacted too. Snapshots hold the files as they are, so keep secret files gitignored.
 
-## Memory graph: the agent's brain (stages 9–10 built, 11–12 planned)
+## Memory graph: the agent's brain (stages 9–11 built, 12 planned)
 
 alog grows from "history of a coding agent" into **the agent's brain**: a graph of what it remembers,
 which you can see and manage. It works for ideation in Claude Desktop as well as for code.
@@ -347,7 +347,7 @@ A context pack is what a new chat receives: Markdown built from the path, root f
   - `branch_from(key, node)`: only to a node the chat has seen; it opens a new chat there
 - **A node is created** when Claude checkpoints (the idea moved forward) or when you decide something.
   - Decisions are explicit: `decide`, or a button in the UI.
-  - The local model can also *suggest* decisions from checkpoint summaries, which you confirm in the UI (stage 11).
+  - The local model can also *suggest* decisions from checkpoint summaries, which you confirm in the UI.
 - **New chat from a node:** `alog open [node]` moves the head there and opens `claude://claude.ai/new?q=<seed>`.
   Desktop prefills the message, and you review it and send.
   - The seed is the context pack plus the chat key, when it fits in 12,000 characters.
@@ -357,13 +357,35 @@ A context pack is what a new chat receives: Markdown built from the path, root f
 
 ### Graph UI
 
-- A **Graph** tab in `alog web`, next to the existing timeline (which stays).
-  - It shows the tree, with the active path highlighted and inactive nodes greyed.
-  - The side panel shows **What it remembers** (the context pack) and the actions: Continue here, Make active, Edit, Forget.
-- The web view stops being read-only, so its writes are protected by:
-  - a per-run token required on every POST;
-  - the existing Host and CSP checks;
-  - the two-step confirmation for Forget.
+- A **Memory** tab in `alog web`, next to the timeline (which stays read-only).
+  - `alog web` also runs outside a project, showing only the memory graphs.
+  - The left side lists the spaces and graphs, then the selected graph's tree: a chain stays in one column and each fork indents its branches. The active path is highlighted and inactive nodes are greyed.
+  - The right side shows the node, and **What it remembers**: the context pack a chat continuing from it would get, with the path and the fingerprint.
+  - For an inactive node this is a *preview* (`Space.Preview`), shown only to the user. Chats still get context only through `Context`, which refuses inactive nodes.
+  - The actions are Continue here, Make active, Edit and Forget, plus Record a decision and Pin a note at the head, and New space / New graph / Forget graph.
+- **Continue here** moves the head, issues a chat key and returns the `claude://` link and the seed.
+  - The page shows them as an "Open in Claude Desktop" link and a "Copy the first message" button. The browser needs the user's click to open the link.
+  - Code nodes are refused until stage 12.
+- **Writes are protected** by:
+  - a per-run random token, required in the `X-Alog-Token` header on every POST. The page gets it from `GET /api/session`, which other sites can't read (same-origin policy, and no CORS);
+  - a JSON body (a plain HTML form can't send one), unknown fields refused, at most 256 KB;
+  - the Origin header, when sent, must be this server;
+  - the existing Host and CSP checks.
+- **Writes are checked against what the user saw:**
+  - Adding a note or decision names the head the page showed, so a stale page can't add under a head that moved.
+  - Forget sends the ids it listed to the user. If the subtree changed since, it's refused (409) and the page shows the new list.
+  - Forgetting a node is two steps: the list of what goes, then typing `forget`. Forgetting a graph needs its name typed.
+
+### Suggested decisions
+
+- After each MCP `checkpoint`, the local model reads the checkpoint in the background and proposes the decisions the user made. The page also has **Look for decisions** on any checkpoint.
+  - It uses the extract settings: the project's `.alog/config.json` for a repo space, else `~/.alog/config.json`.
+  - There's no heuristic fallback: a summary's sentences are mostly ideas, so pattern-matching would only add noise. Without the model there are simply no suggestions.
+- As with turns, each proposal must point at a real sentence of the checkpoint, which is kept as evidence. Rejected options are kept only when that sentence weighs two options.
+- **Suggestions live apart from the nodes**, in the graph's `suggestions.json`, so nothing unconfirmed is ever in a context.
+  - **Confirm** (optionally edited) adds a decision node at the head and removes the suggestion.
+  - It's allowed only while the suggestion's checkpoint is on the active path: a suggestion read from an inactive branch would carry that branch's content into the active one.
+  - **Dismiss** deletes it. Forgetting a node deletes the suggestions read from it.
 
 ## Known limits (v0)
 
@@ -385,5 +407,5 @@ A context pack is what a new chat receives: Markdown built from the path, root f
 8. ✅ **Editor extension** (VS Code / Cursor): who wrote this line, with prompt, session and decisions; localhost links; restore any checkpoint with two confirmations
 9. ✅ **Graph core:** spaces, nodes, head and active path, make active, forget (whole subtree), context pack and fingerprint, CLI (`alog space`, `alog node`, `alog context`), with tests proving reads never leave the path
 10. ✅ **Claude Desktop:** MCP tools with chat keys (`spaces`, `new_graph`, `open_graph`, `context`, `checkpoint`, `decide`, `branch_from`), `alog install claude-desktop`, and `claude://` links to start a new chat from a node
-11. **Graph UI:** the Graph tab with the tree, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, and confirming suggested decisions
+11. ✅ **Graph UI:** the Memory tab with the tree, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, and suggested decisions from the local model to confirm
 12. **Code as a graph:** rewind moves the head and the next turn branches from it, inactive code branches, true forget in the shadow repo (subtree, notes rewritten, events scrubbed, gc), and the Claude Code prompt guard

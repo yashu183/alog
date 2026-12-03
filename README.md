@@ -111,8 +111,8 @@ alog search is:effect                 # every turn that pushed, deployed, wrote 
 alog web --open                       # timeline in your browser at http://127.0.0.1:7070
 ```
 
-The web view is read-only, listens on this machine only, and refreshes while agents work.
-Keys: `/` search, `j` / `k` next and previous snapshot.
+The web view listens on this machine only, and refreshes while agents work. The timeline is read-only.
+Keys: `/` search, `j` / `k` next and previous snapshot (or node, in the Memory tab).
 
 ## Go back, or branch off
 
@@ -175,6 +175,19 @@ alog install claude-desktop        # then restart Claude Desktop
 - **How chats are kept apart:** every chat alog starts gets a private **chat key**, bound to where that chat is.
   Without the right key, a chat can't read or write a branch, so nothing from another branch can leak in.
 - **One setting to change:** Claude's own memory sits outside alog, so turn it off where isolation matters.
+
+### In the web view
+
+`alog web --open` has a **Memory** tab next to the timeline. It works anywhere, even outside a project.
+
+- **The tree:** ◉ the head, ● the active path, ○ inactive branches (greyed).
+- **What it remembers:** for any node, exactly what a chat continuing from there would get.
+- **Continue here:** the head moves there, and a new Claude Desktop chat is ready to open, with only that path as context.
+- **Make active**, **Edit** (the old text isn't kept), and **Forget** (it lists everything that goes, then asks you to type `forget`).
+- **Record a decision** or **Pin a note** at the head.
+- **Suggested decisions:** after each checkpoint, the local model (Ollama) reads it and proposes the decisions you made.
+  - Each one quotes the sentence it came from. Nothing reaches a chat until you confirm it.
+  - Confirming adds a decision at the head. It's only allowed while that checkpoint is on the active path.
 
 ## Decisions, inferred automatically
 

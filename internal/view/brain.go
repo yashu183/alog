@@ -41,9 +41,6 @@ func RenderTree(w io.Writer, g brain.Graph, nodes []brain.Node, active map[strin
 			mark, title = p.cyan("●"), n.Title
 		}
 		meta := string(n.Kind)
-		if n.Suggested {
-			meta += " · suggested"
-		}
 		if n.CopiedFrom != "" {
 			meta += " · copied from " + n.CopiedFrom
 		}

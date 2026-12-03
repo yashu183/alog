@@ -43,7 +43,8 @@ Usage:
   alog search <words> [file:F agent:A session:S kind:K is:effect|inferred|logged]
                              find turns by prompt, decision, rejected option, file…
   alog web [--port 7070] [--open]
-                             browse the history in a local web page (read-only)
+                             local web page: the history timeline (read-only) and
+                             the memory graphs (continue, make active, edit, forget)
   alog extract [ref] [--all] [--force] [--dry-run] [--json]
                              infer the decisions in a turn from what the agent wrote
                              (local model via Ollama, or a heuristic without one).

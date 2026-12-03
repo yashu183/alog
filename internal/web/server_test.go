@@ -136,12 +136,21 @@ func TestGuard(t *testing.T) {
 	if rec, _ := get(t, h, strings.Replace(host, "127.0.0.1", "localhost", 1), "/api/log"); rec.Code != 200 {
 		t.Errorf("localhost: %d", rec.Code)
 	}
+	// The timeline stays read-only: a POST without the token is refused, and
+	// with it there's still no route that writes.
 	req := httptest.NewRequest(http.MethodPost, "/api/log", nil)
 	req.Host = host
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusMethodNotAllowed {
+	if rec.Code != http.StatusForbidden {
 		t.Errorf("POST: %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/api/log", nil)
+	req.Host = host
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("DELETE: %d", rec.Code)
 	}
 }
 

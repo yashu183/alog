@@ -5,6 +5,9 @@
 const $ = (id) => document.getElementById(id);
 const timeline = $("timeline"), detail = $("detail");
 let items = [], selected = "", headSeen = "";
+// session: what this server shows (timeline: a project is open) and the
+// token every write needs.
+let session = { timeline: true, token: "" };
 
 // el("div", {class: "x"}, "text", child, …): strings become text nodes.
 function el(tag, attrs, ...kids) {
@@ -188,6 +191,18 @@ function turnMarkdown(t, patch) {
 
 async function api(path) {
   const r = await fetch(path, { headers: { Accept: "application/json" } });
+  const data = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+// post sends a write. The token proves the request comes from this page.
+async function post(path, body) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", "X-Alog-Token": session.token },
+    body: JSON.stringify(body || {}),
+  });
   const data = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
@@ -472,8 +487,18 @@ async function loadLog() {
   headSeen = items.length ? items[0].hash + ":" + items.length : "";
 }
 
+function setTab(name) {
+  document.body.classList.toggle("tab-graph", name === "graph");
+  $("tab-timeline").classList.toggle("on", name === "timeline");
+  $("tab-graph").classList.toggle("on", name === "graph");
+}
+
 async function route() {
-  const h = decodeURIComponent(location.hash.slice(1));
+  const raw = location.hash.slice(1);
+  if (raw === "/g" || raw.startsWith("/g/")) { setTab("graph"); return graphRoute(raw); }
+  if (!session.timeline) { location.replace("#/g"); return; }
+  setTab("timeline");
+  const h = decodeURIComponent(raw);
   if (h.startsWith("/q/")) {
     const q = h.slice(3);
     $("search").value = q;
@@ -490,6 +515,11 @@ async function route() {
 }
 
 async function refresh() {
+  if (document.body.classList.contains("tab-graph")) {
+    try { await graphRefresh(); $("live").classList.add("on"); } catch { $("live").classList.remove("on"); }
+    return;
+  }
+  if (!session.timeline) return;
   try {
     const before = headSeen;
     await loadLog();
@@ -509,11 +539,13 @@ $("why-form").addEventListener("submit", (ev) => {
   if (spec) location.hash = `#/why/${encodeURIComponent(spec)}`;
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.target.tagName === "INPUT") { if (ev.key === "Escape") ev.target.blur(); return; }
-  if (ev.key === "/") { ev.preventDefault(); $("search").focus(); return; }
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) { if (ev.key === "Escape") ev.target.blur(); return; }
+  if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  const graphTab = document.body.classList.contains("tab-graph");
+  if (ev.key === "/" && !graphTab) { ev.preventDefault(); $("search").focus(); return; }
   if (ev.key !== "j" && ev.key !== "k") return;
-  const rows = [...timeline.querySelectorAll(".item")];
-  const i = rows.findIndex((r) => r.dataset.hash === selected);
+  const rows = [...timeline.querySelectorAll(graphTab ? ".gnode" : ".item")];
+  const i = rows.findIndex((r) => r.classList.contains("sel"));
   const next = rows[ev.key === "j" ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)];
   if (next) location.hash = next.getAttribute("href");
 });
@@ -533,9 +565,17 @@ $("theme").addEventListener("click", () => {
 });
 showTheme();
 
-(async () => {
-  try { await loadLog(); $("live").classList.add("on"); }
+document.addEventListener("DOMContentLoaded", async () => {
+  try { session = await api("/api/session"); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
+  document.body.classList.toggle("no-project", !session.timeline);
+  if (session.timeline) {
+    try { await loadLog(); $("live").classList.add("on"); }
+    catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
+  } else {
+    document.title = "alog · memory";
+    $("live").classList.add("on");
+  }
   await route();
   setInterval(refresh, 5000);
-})();
+});

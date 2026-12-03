@@ -32,7 +32,7 @@ func cmdMCP(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := mcp.Server{Version: version, Instructions: brainmcp.Instructions, Tools: brainmcp.Tools(home, nil)}
+	srv := mcp.Server{Version: version, Instructions: brainmcp.Instructions, Tools: brainmcp.Tools(home, nil, brainmcp.LocalModel(home))}
 	root := firstNonEmpty(*dir, os.Getenv("ALOG_DIR"), os.Getenv("CLAUDE_PROJECT_DIR"), os.Getenv("CURSOR_PROJECT_DIR"), ".")
 	if _, err := store.Find(root); err == nil {
 		srv.Instructions = mcp.DecisionInstructions + "\n\n" + srv.Instructions

@@ -67,8 +67,6 @@ type Node struct {
 	Summary   string   `json:"summary,omitempty"`
 	Decision  *Choice  `json:"decision,omitempty"`
 	Questions []string `json:"questions,omitempty"`
-	// Suggested marks a decision proposed by the local model, not yet confirmed.
-	Suggested bool `json:"suggested,omitempty"`
 	// Source says what created the node ("claude-desktop", "cli", …).
 	Source string `json:"source,omitempty"`
 	// Fingerprint is the fingerprint of the context the node was created from.
@@ -738,6 +736,9 @@ func (s *Space) Forget(gid, nid string) ([]Node, error) {
 	if err := s.dropChats(gid, gone); err != nil {
 		return nil, err
 	}
+	if err := s.dropSuggestions(gid, gone); err != nil {
+		return nil, err
+	}
 	// Delete children before parents, so an interrupted forget leaves no orphans.
 	for i := len(gone) - 1; i >= 0; i-- {
 		if err := os.Remove(s.nodePath(gid, gone[i].ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -769,7 +770,6 @@ func (s *Space) Copy(srcGraph, nid, dst string) (Node, error) {
 	c.Parent = g.Head
 	c.CopiedFrom = src.Name
 	c.Fingerprint = ""
-	c.Suggested = false
 	return s.Add(dst, c)
 }
 

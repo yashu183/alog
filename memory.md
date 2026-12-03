@@ -300,6 +300,21 @@ My design calls (details in DESIGN.md, "Memory graph"):
   - The previous file is saved as `.alog-backup`, and invalid JSON is left alone.
   - Claude Desktop isn't installed on this Mac yet, so nothing was installed for real.
 
+### 2026-12-03: Step 11 decisions (Graph UI)
+
+- **Suggestions are not nodes.** The `Suggested` flag on nodes was dropped.
+  - A suggested node would have to sit in the tree, move the head and enter the context before anyone confirmed it.
+  - Suggestions live in the graph's `suggestions.json` instead, tied to the checkpoint they were read from.
+- **Confirming needs the source checkpoint on the active path.** Otherwise a decision read from inactive C could be added under D, leaking C into the active branch.
+- **No heuristic fallback for suggestions.** Checkpoint summaries are mostly ideas, so the pattern heuristic would only make noise to dismiss. Model or nothing.
+- **Suggestions run in the MCP server in the background** after each checkpoint, plus a "Look for decisions" button. Settings come from `~/.alog/config.json` (or the repo's).
+- **The page shows inactive nodes' content and what they would remember** (`Space.Preview`). The user owns the graph. Isolation is about chats, and they only get context through keys and seeds.
+- **Token from `GET /api/session`, not in the URL.** Other sites can't read it (same-origin, no CORS), and the custom header plus JSON body rule out form CSRF.
+- **Writes carry what the user saw:** the head for adds, the exact id list for Forget (409 if it changed).
+- **The browser opens `claude://`, not the server.** The page shows an "Open in Claude Desktop" link and a copy button. The server can't know if the click happened, and the seed stays usable without Desktop.
+- **`alog web` runs outside a project** (Memory tab only), since ideation needs no repo.
+- **The tab is called Memory**, not Graph, because that's what it shows the user.
+
 ---
 
 ## Progress
@@ -397,6 +412,25 @@ My design calls (details in DESIGN.md, "Memory graph"):
   - Two chats at one node, forget revoking keys, seeds falling back to the short form, the URL round-tripping, and the config installer keeping other servers.
 - Smoke-tested the real binary over stdio, plus `alog open --seed` / `--print` and `install --config`.
 
+### 2026-12-03: Step 11 (Graph UI) ✅ done and verified
+- **New and changed code:**
+  - `internal/brain/suggest.go`: `Suggest`, `Suggestions`, `ConfirmSuggestion`, `DismissSuggestion`, `Preview`, and Forget dropping suggestions.
+  - `internal/extract/checkpoint.go`: `FromCheckpoint` and `RunCheckpoint` (grounded in the checkpoint's sentences).
+  - `internal/brainmcp/suggest.go`: `LocalModel`, run in the background after `checkpoint`.
+  - `internal/web/graph.go`: the graph API. `server.go`: the token, the POST checks, `/api/session`, and no project needed.
+  - `static/graph.js` and the Memory tab, plus `post` and tab routing in `app.js`.
+- **Tests:**
+  - brain: confirm refused from an inactive checkpoint, secrets redacted, forget dropping suggestions, preview equal to context on the active path.
+  - extract: only grounded decisions kept, invented rejected options dropped, no model means `ErrNoModel`.
+  - web: no token, a wrong token, a foreign Origin and a form POST are all refused. The A → B → C example: Continue from B, then a chat writes D, all through the API.
+    - The seed has B but not C. Edit changes the fingerprint, a stale add is refused, and Forget with an outdated list is refused.
+    - Forget revokes the chat key, and Forget graph needs the name.
+- **Checked in headless Chrome** (scratch `ALOG_HOME`, the real binary, light and dark):
+  - the spaces list, the branched tree, an inactive node's preview, Continue (the head moved and the link was ready), Make active, Confirm, Edit, and the two-step Forget.
+  - **Real qwen3:8b on "Seat pricing"** found 2 sensible decisions with their sentences.
+  - After forgetting 5 nodes, no text from them was left on disk, and the chat key and suggestion files were gone. The console was clean.
+  - In this repo, the timeline was unchanged and both tabs showed.
+
 ---
 
 ## Known limits / open issues
@@ -423,7 +457,9 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - Resolving references and `why <file>` still read git on every call; only search and the web timeline use the index. Fine for now, and easy to move onto the index if histories get large.
 - Search is substring matching with simple weights: no stemming, typo tolerance or relevance model. SQLite FTS would add those if needed.
 - Claude Code reports background-task and subagent notifications (`<task-notification>`, `<agent-message …>`) as prompts, so they show as turns with that text as the prompt. They're real turns (the agent acted on them), but they could be labelled better.
-- The web view is read-only on purpose: no rewind or fork buttons. Restoring happens in the CLI or the editor extension, which both confirm (the extension twice).
+- The timeline in the web view is read-only on purpose: no rewind or fork buttons. Restoring happens in the CLI or the editor extension, which both confirm (the extension twice). Only the Memory tab writes.
+- "Look for decisions" holds the request open while the model runs (up to the extract timeout, ~1 min with thinking on). Background suggestions after an MCP checkpoint are lost if Claude Desktop quits mid-run.
+- The page can't tell whether Claude Desktop actually opened the `claude://` link. The head has already moved by then, which is the point of Continue.
 - The extension was tested against a mocked VS Code API, not yet in a live window. Each tracked workspace folder starts one `alog web` process while the window is open.
 - The line annotation runs `alog why` (one `git blame` of a line) per cursor move after 250 ms, cached per document version. Fine for normal files, but it may lag on huge files.
 
@@ -440,5 +476,5 @@ My design calls (details in DESIGN.md, "Memory graph"):
 8. ✅ Editor extension (VS Code / Cursor): line annotation with prompt, session and decisions, localhost links, a Checkpoints view, restore with two confirmations
 9. ✅ Graph core: spaces, nodes, head and active path, make active, forget (subtree), context pack and fingerprint, CLI, path-isolation tests
 10. ✅ Claude Desktop: MCP `spaces` / `context` / `checkpoint` / `decide` with write guards, `alog install claude-desktop`, `claude://` new-chat links
-11. Graph UI: Graph tab, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, confirm suggested decisions
+11. ✅ Graph UI: Memory tab, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, confirm suggested decisions
 12. Code as a graph: rewind branches, inactive code branches, true forget in the shadow repo, Claude Code prompt guard

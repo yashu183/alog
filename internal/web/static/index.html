@@ -9,19 +9,25 @@
 <script src="theme.js"></script>
 <script src="md.js" defer></script>
 <script src="app.js" defer></script>
+<script src="graph.js" defer></script>
 </head>
 <body>
 <header class="bar">
   <a class="brand" href="#/">◆ alog</a>
   <span class="project" id="project"></span>
-  <form id="search-form" class="search" role="search">
+  <nav class="tabs" aria-label="Views">
+    <a id="tab-timeline" href="#/">Timeline</a>
+    <a id="tab-graph" href="#/g">Memory</a>
+  </nav>
+  <form id="search-form" class="search timeline-only" role="search">
     <input id="search" type="search" autocomplete="off" spellcheck="false"
            placeholder="Search prompts, decisions, files…   try is:effect · file:src/ · agent:cursor"
            aria-label="Search history">
   </form>
-  <form id="why-form" class="why" title="Which turn wrote these lines, and why">
+  <form id="why-form" class="why timeline-only" title="Which turn wrote these lines, and why">
     <input id="why" type="text" autocomplete="off" spellcheck="false" placeholder="why  file.go:42" aria-label="Why: file and line">
   </form>
+  <span class="spacer graph-only"></span>
   <span class="live" id="live" title="Refreshes while agents work">live</span>
   <button id="theme" class="icon-btn" type="button" title="Theme: auto (follows your system)" aria-label="Switch theme">◐</button>
 </header>

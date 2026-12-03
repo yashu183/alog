@@ -1,12 +1,20 @@
-// Package web serves a local, read-only timeline of alog's history.
+// Package web serves alog's local web view: the timeline of a project's
+// history (read-only) and the memory graph (which the user can manage).
 //
-// It listens on 127.0.0.1 only, answers only GET requests, and rejects
-// requests whose Host isn't this server (so a web page can't reach it through
-// DNS rebinding). The page renders all recorded text as text, never HTML.
+// It listens on 127.0.0.1 only and rejects requests whose Host isn't this
+// server, so a web page can't reach it through DNS rebinding. Writes are POSTs
+// to the graph API, and each needs this run's token in the X-Alog-Token
+// header, a JSON body, and (when the browser sends one) this server's Origin.
+// The token is served only to same-origin pages, so another site can neither
+// read it nor send the header without a CORS preflight this server never
+// answers. The page renders all recorded text as text, never HTML.
 package web
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"alog/internal/brainmcp"
 	"alog/internal/engine"
 	"alog/internal/history"
 	"alog/internal/index"
@@ -27,10 +36,19 @@ import (
 //go:embed static
 var static embed.FS
 
-// Server is the web view of one project.
+// Server is the web view of one project (or none) and the user's memory graphs.
 type Server struct {
-	Eng  *engine.Engine
-	port string // set by Listen, for the Host check
+	// Eng is the project's history. Nil outside a project: then only the
+	// memory graphs are served.
+	Eng *engine.Engine
+	// Home is alog's own directory, holding the ideation spaces.
+	Home string
+	// Suggest reads the decisions in a checkpoint with the local model. Nil
+	// turns the "Look for decisions" action off.
+	Suggest brainmcp.Suggester
+
+	port  string // set by Listen, for the Host check
+	token string // set by Listen, required on every POST
 }
 
 // Listen binds 127.0.0.1:port (0 picks a free port) and returns the listener.
@@ -40,8 +58,17 @@ func (s *Server) Listen(port int) (net.Listener, error) {
 		return nil, err
 	}
 	_, s.port, _ = net.SplitHostPort(ln.Addr().String())
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	s.token = hex.EncodeToString(b)
 	return ln, nil
 }
+
+// maxBody bounds a POST body: node text, not files.
+const maxBody = 256 << 10
 
 // Handler is the HTTP handler with all routes and protections.
 func (s *Server) Handler() http.Handler {
@@ -53,6 +80,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/patch/{ref}", s.apiPatch)
 	mux.HandleFunc("GET /api/search", s.apiSearch)
 	mux.HandleFunc("GET /api/why", s.apiWhy)
+	mux.HandleFunc("GET /api/session", s.apiSession)
+	s.graphRoutes(mux)
 	return s.guard(mux)
 }
 
@@ -63,8 +92,16 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+		case http.MethodPost:
+			if err := s.checkWrite(r); err != nil {
+				fail(w, err, http.StatusForbidden)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		h := w.Header()
@@ -76,11 +113,50 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
+// checkWrite lets a POST through only from this server's own page.
+func (s *Server) checkWrite(r *http.Request) error {
+	if !strings.HasPrefix(r.URL.Path, "/api/") {
+		return errors.New("read-only")
+	}
+	if s.token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Alog-Token")), []byte(s.token)) != 1 {
+		return errors.New("missing or wrong token: reload the page")
+	}
+	if o := r.Header.Get("Origin"); o != "" && o != "http://127.0.0.1:"+s.port && o != "http://localhost:"+s.port {
+		return errors.New("cross-origin write refused")
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		return errors.New("writes take a JSON body")
+	}
+	return nil
+}
+
+// apiSession tells the page what this server shows, and the write token.
+func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"token": s.token, "timeline": s.Eng != nil, "suggest": s.Suggest != nil}
+	if s.Eng != nil {
+		out["project"] = s.Eng.Store.Root
+		out["name"] = filepath.Base(s.Eng.Store.Root)
+	}
+	reply(w, out)
+}
+
+// noProject answers timeline requests when no project is open.
+func (s *Server) noProject(w http.ResponseWriter) bool {
+	if s.Eng == nil {
+		fail(w, errors.New("alog web was started outside a project, so there's no timeline: only memory graphs"), http.StatusNotFound)
+		return true
+	}
+	return false
+}
+
 func (s *Server) index() (*index.Index, error) {
 	return index.Load(s.Eng.Repo, s.Eng.Store.Dir())
 }
 
 func (s *Server) apiLog(w http.ResponseWriter, r *http.Request) {
+	if s.noProject(w) {
+		return
+	}
 	idx, err := s.index()
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
@@ -94,6 +170,9 @@ func (s *Server) apiLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiShow(w http.ResponseWriter, r *http.Request) {
+	if s.noProject(w) {
+		return
+	}
 	e, n, err := history.Resolve(s.Eng.Repo, r.PathValue("ref"))
 	if err != nil {
 		fail(w, err, http.StatusNotFound)
@@ -121,6 +200,9 @@ func (s *Server) apiShow(w http.ResponseWriter, r *http.Request) {
 // apiPatch serves a snapshot's diff as a .patch file (applies with git apply,
 // paths relative to the project root).
 func (s *Server) apiPatch(w http.ResponseWriter, r *http.Request) {
+	if s.noProject(w) {
+		return
+	}
 	e, n, err := history.Resolve(s.Eng.Repo, r.PathValue("ref"))
 	if err != nil {
 		fail(w, err, http.StatusNotFound)
@@ -141,6 +223,9 @@ func (s *Server) apiPatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
+	if s.noProject(w) {
+		return
+	}
 	q := index.ParseQuery(r.URL.Query().Get("q"))
 	if q.Empty() {
 		reply(w, map[string]any{"hits": []index.Hit{}, "words": []string{}})
@@ -159,6 +244,9 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiWhy(w http.ResponseWriter, r *http.Request) {
+	if s.noProject(w) {
+		return
+	}
 	file, start, end, err := history.ParseFileSpec(r.URL.Query().Get("spec"))
 	if err != nil || file == "" {
 		fail(w, errors.New("give a file, file:line or file:start-end"), http.StatusBadRequest)
