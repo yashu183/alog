@@ -132,7 +132,7 @@ gets its own snapshot, reachable as `alog show 7.3` / `alog rewind 7.3`.
 
 ## Memory graph: what the agent remembers
 
-For ideation as much as code (Claude Desktop support comes next). A **space** is a topic (or this repo).
+For ideation as much as code. A **space** is a topic (or this repo).
 It holds **graphs**, one per idea or feature. A graph is a tree of checkpoints:
 
 ```bash
@@ -159,6 +159,22 @@ alog node forget <id>                        # deletes it and everything under i
 - **Branches can come back:** `alog node use <id>` makes any branch active again.
 - **Forgotten nodes can't:** forgetting deletes the files, and nothing is kept.
 - **Copying across graphs:** `alog node copy <id> --to <graph>` brings a decision into another graph as an independent copy.
+
+### In Claude Desktop
+
+```bash
+alog install claude-desktop        # then restart Claude Desktop
+```
+
+- **Start a graph:** in any chat, say *"start a new alog graph called pricing in my Startup ideas space"*.
+  - Claude then saves checkpoints as the idea moves forward, and records your decisions.
+- **Go back:** say *"go back to the seat-pricing point"*.
+  - alog opens a new chat there, prefilled with what was remembered up to that point. Review it and send.
+  - The old chat can't save or read any more.
+- **From the terminal:** `alog open <node>` starts a new chat from any node.
+- **How chats are kept apart:** every chat alog starts gets a private **chat key**, bound to where that chat is.
+  Without the right key, a chat can't read or write a branch, so nothing from another branch can leak in.
+- **One setting to change:** Claude's own memory sits outside alog, so turn it off where isolation matters.
 
 ## Decisions, inferred automatically
 

@@ -282,6 +282,24 @@ My design calls (details in DESIGN.md, "Memory graph"):
   - New graphs come from the UI, the CLI or MCP.
 - **User's caution:** this is not only for coding agents. Ideation in Claude Desktop must work as is, with no repo or git needed. Code is a layer on top.
 
+### 2026-12-03: Step 10 decisions (Claude Desktop)
+
+- **Found a hole in my own design: Desktop runs one MCP server for all its chats**, so "the parent must be the head" isn't enough. An old chat (with C in its history) could call `context`, learn the head's id, and write under D.
+  - **Fix: chat keys.** alog issues a key only to a chat it starts (in a new chat's seed) or from `new_graph`.
+  - Each key is bound to that chat's node, and every MCP read and write needs it.
+  - A write needs the key's node to be the head. A read is refused once the key's node is off the active path.
+  - Tools that open a new chat never return its key or seed to the caller, so an old chat can't borrow access.
+  - Forget revokes the keys at forgotten nodes.
+- **No `tree` MCP tool.** It would show inactive branch titles to the chat. `spaces` lists names and counts only.
+- **No `new_space` tool.** `new_graph` creates the space when needed.
+- **`branch_from` only goes to nodes in the chat's own history.** A chat can't jump into a branch it never saw.
+- **`log_decision` is offered only when `alog mcp` starts inside a project alog tracks.** Desktop starts it outside any project, so it would only fail there.
+- **Seeds:** the full context pack plus the key when it fits in 12,000 characters (Desktop truncates `q` near 14k), otherwise a short message asking Claude to call `context`.
+  - The pack itself no longer ends with tool instructions: the seed adds them.
+- **`alog install claude-desktop`** writes `mcpServers.alog` and keeps other settings.
+  - The previous file is saved as `.alog-backup`, and invalid JSON is left alone.
+  - Claude Desktop isn't installed on this Mac yet, so nothing was installed for real.
+
 ---
 
 ## Progress
@@ -364,6 +382,21 @@ My design calls (details in DESIGN.md, "Memory graph"):
   - independent copies, a fingerprint that changes on edit, redaction, and path escapes.
 - Tried end to end with the CLI in a scratch `ALOG_HOME`.
 
+### 2026-12-03: Step 10 (Claude Desktop) ✅ done and verified
+- **New and changed code:**
+  - `internal/brain/chats.go`: `IssueKey`, `FindKey`, `AddAs`, `ContextFor`, `BranchFrom`, and dropping keys on forget.
+  - `internal/brain/seed.go`: `Seed` and `NewChatURL`.
+  - `internal/brainmcp`: the seven tools and their instructions.
+  - `internal/mcp` now serves any list of tools.
+  - `internal/adapter/desktop` (config install), and `alog open` and `alog install|uninstall claude-desktop` in the CLI.
+- **Tests:**
+  - **The Desktop flow over JSON-RPC:** A → B → C, then `branch_from` B.
+    - The seed holds A and B but not C, and the new key never reaches the old chat.
+    - The old chat can't save or read, and the new chat builds D without C.
+    - `spaces` shows no content, `open_graph` returns no key, and made-up keys get nothing.
+  - Two chats at one node, forget revoking keys, seeds falling back to the short form, the URL round-tripping, and the config installer keeping other servers.
+- Smoke-tested the real binary over stdio, plus `alog open --seed` / `--print` and `install --config`.
+
 ---
 
 ## Known limits / open issues
@@ -406,6 +439,6 @@ My design calls (details in DESIGN.md, "Memory graph"):
 7. ✅ Search index (JSON, not SQLite) with `alog search`, and the `alog web` timeline
 8. ✅ Editor extension (VS Code / Cursor): line annotation with prompt, session and decisions, localhost links, a Checkpoints view, restore with two confirmations
 9. ✅ Graph core: spaces, nodes, head and active path, make active, forget (subtree), context pack and fingerprint, CLI, path-isolation tests
-10. Claude Desktop: MCP `spaces` / `context` / `checkpoint` / `decide` with write guards, `alog install claude-desktop`, `claude://` new-chat links
+10. ✅ Claude Desktop: MCP `spaces` / `context` / `checkpoint` / `decide` with write guards, `alog install claude-desktop`, `claude://` new-chat links
 11. Graph UI: Graph tab, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, confirm suggested decisions
 12. Code as a graph: rewind branches, inactive code branches, true forget in the shadow repo, Claude Code prompt guard

@@ -1,6 +1,6 @@
 // Package mcp is a minimal Model Context Protocol server (JSON-RPC 2.0 over
-// stdio, one message per line) offering one tool: log_decision. Any agent that
-// speaks MCP can use it to record its decisions as it makes them.
+// stdio, one message per line). It serves alog's tools: log_decision for
+// coding agents, and the memory-graph tools (see internal/brainmcp).
 package mcp
 
 import (
@@ -19,14 +19,32 @@ const LatestVersion = "2025-06-18"
 
 var knownVersions = map[string]bool{"2024-11-05": true, "2025-03-26": true, "2025-06-18": true}
 
-// ToolName is the one tool this server offers.
+// ToolName is the coding agents' decision tool.
 const ToolName = "log_decision"
+
+// Tool is one tool the server offers.
+type Tool struct {
+	Name        string
+	Description string
+	Schema      map[string]any
+	// Call runs the tool. client is the MCP client's name ("claude-ai", …).
+	// An error is shown to the model as a failed tool call, not a protocol error.
+	Call func(args json.RawMessage, client string) (string, error)
+}
+
+// Server is a set of tools.
+type Server struct {
+	Version      string
+	Instructions string
+	Tools        []Tool
+}
 
 const toolDescription = `Record a decision you made while working, so the user can later see why the code is the way it is (shown next to the code change in alog's history).
 
 Call it right after you make a meaningful choice where another reasonable option existed: an approach, a design, a library, a data format, a trade-off, a scope cut, a default or a workaround. One call per decision. Don't call it for routine steps (reading files, running tests, small fixes).`
 
-const instructions = `alog records this project's history. When you make a meaningful design choice, call log_decision with what you chose and why, and the alternatives you rejected.`
+// DecisionInstructions tell a coding agent when to use log_decision.
+const DecisionInstructions = `alog records this project's history. When you make a meaningful design choice, call log_decision with what you chose and why, and the alternatives you rejected.`
 
 var inputSchema = map[string]any{
 	"type": "object",
@@ -56,6 +74,22 @@ var inputSchema = map[string]any{
 // LogFunc records a decision and returns a short confirmation for the agent.
 type LogFunc func(d event.DecisionPayload) (string, error)
 
+// DecisionTool is log_decision, recording through log.
+func DecisionTool(log LogFunc) Tool {
+	return Tool{Name: ToolName, Description: toolDescription, Schema: inputSchema, Call: func(args json.RawMessage, _ string) (string, error) {
+		var d event.DecisionPayload
+		if err := json.Unmarshal(args, &d); err != nil || strings.TrimSpace(d.What) == "" {
+			return "", fmt.Errorf(`log_decision needs at least "what"`)
+		}
+		d.Source, d.Evidence = "", "" // the agent logged it: not inferred
+		msg, err := log(d)
+		if err != nil {
+			return "", fmt.Errorf("alog couldn't record the decision: %w", err)
+		}
+		return msg, nil
+	}}
+}
+
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -75,11 +109,17 @@ type response struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// Serve answers requests from r on w until r ends.
+// Serve answers requests from r on w until r ends, offering log_decision only.
 func Serve(r io.Reader, w io.Writer, version string, logDecision LogFunc) error {
+	return Server{Version: version, Instructions: DecisionInstructions, Tools: []Tool{DecisionTool(logDecision)}}.Serve(r, w)
+}
+
+// Serve answers requests from r on w until r ends.
+func (srv Server) Serve(r io.Reader, w io.Writer) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	enc := json.NewEncoder(w)
+	client := ""
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -95,7 +135,16 @@ func Serve(r io.Reader, w io.Writer, version string, logDecision LogFunc) error 
 		if len(req.ID) == 0 {
 			continue // a notification (initialized, cancelled, …): nothing to answer
 		}
-		result, rerr := handle(req, version, logDecision)
+		if req.Method == "initialize" {
+			var p struct {
+				ClientInfo struct {
+					Name string `json:"name"`
+				} `json:"clientInfo"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			client = p.ClientInfo.Name
+		}
+		result, rerr := srv.handle(req, client)
 		resp := response{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr}
 		if err := enc.Encode(resp); err != nil {
 			return err
@@ -104,7 +153,7 @@ func Serve(r io.Reader, w io.Writer, version string, logDecision LogFunc) error 
 	return sc.Err()
 }
 
-func handle(req request, version string, logDecision LogFunc) (any, *rpcError) {
+func (srv Server) handle(req request, client string) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		var p struct {
@@ -118,17 +167,17 @@ func handle(req request, version string, logDecision LogFunc) (any, *rpcError) {
 		return map[string]any{
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "alog", "version": version},
-			"instructions":    instructions,
+			"serverInfo":      map[string]any{"name": "alog", "version": srv.Version},
+			"instructions":    srv.Instructions,
 		}, nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": []any{map[string]any{
-			"name":        ToolName,
-			"description": toolDescription,
-			"inputSchema": inputSchema,
-		}}}, nil
+		tools := []any{}
+		for _, t := range srv.Tools {
+			tools = append(tools, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Schema})
+		}
+		return map[string]any{"tools": tools}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -137,19 +186,21 @@ func handle(req request, version string, logDecision LogFunc) (any, *rpcError) {
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, &rpcError{-32602, "invalid params"}
 		}
-		if p.Name != ToolName {
-			return nil, &rpcError{-32602, fmt.Sprintf("unknown tool %q", p.Name)}
+		for _, t := range srv.Tools {
+			if t.Name != p.Name {
+				continue
+			}
+			args := p.Arguments
+			if len(args) == 0 {
+				args = json.RawMessage("{}")
+			}
+			msg, err := t.Call(args, client)
+			if err != nil {
+				return toolResult(err.Error(), true), nil
+			}
+			return toolResult(msg, false), nil
 		}
-		var d event.DecisionPayload
-		if err := json.Unmarshal(p.Arguments, &d); err != nil || strings.TrimSpace(d.What) == "" {
-			return toolResult(`log_decision needs at least "what"`, true), nil
-		}
-		d.Source, d.Evidence = "", "" // the agent logged it: not inferred
-		msg, err := logDecision(d)
-		if err != nil {
-			return toolResult("alog couldn't record the decision: "+err.Error(), true), nil
-		}
-		return toolResult(msg, false), nil
+		return nil, &rpcError{-32602, fmt.Sprintf("unknown tool %q", p.Name)}
 	}
 	return nil, &rpcError{-32601, "method not found: " + req.Method}
 }

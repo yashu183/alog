@@ -244,7 +244,7 @@ Google, Stripe, JWT, Bearer), private key blocks, passwords in URLs, and `passwo
 assignments. Replacements keep JSON valid. Notes and commit messages are built from redacted events, and
 text sent to the model is redacted too. Snapshots hold the files as they are, so keep secret files gitignored.
 
-## Memory graph: the agent's brain (stage 9 built, 10–12 planned)
+## Memory graph: the agent's brain (stages 9–10 built, 11–12 planned)
 
 alog grows from "history of a coding agent" into **the agent's brain**: a graph of what it remembers,
 which you can see and manage. It works for ideation in Claude Desktop as well as for code.
@@ -311,7 +311,19 @@ A model can't be trusted to "ignore C", so isolation comes from what alog serves
 
 1. **Reads come only from the active path.** A node's context is built by walking parent links to the root. Siblings are never read, by construction. `context` refuses a node that isn't on the active path.
 2. **A new chat for each new branch.** Moving to a node always starts a fresh chat seeded from that node's path, so no chat history from C can carry over.
-3. **Writes are checked.** `checkpoint` and `decide` must name their parent. alog rejects a parent that isn't the head, or isn't on the active path, with a message to start a new chat from the graph. So a stale chat (still continuing C) can't write into the active branch.
+3. **Chat keys.** Desktop runs one MCP server for every chat, so alog can't tell chats apart by connection.
+   - Each chat alog starts gets a **key** bound to the node the chat is at.
+     Keys are issued only in the seed of a new chat (opened by `alog open`, the UI, `open_graph` or `branch_from`)
+     and by `new_graph` (a new, empty graph).
+   - **Every MCP read and write needs the key.**
+     A write succeeds only if the key's node is the head, and then the key moves to the new node.
+     A read is refused once the key's node is off the active path.
+   - **Tools that open a new chat never return its key or seed** to the calling chat.
+     So a chat still holding C in its history can neither write into D's branch nor read it.
+   - If two chats start from the same node, the first to save wins, and the other is behind.
+     Making a chat's node active again lets that chat continue.
+   - **Forgetting a node revokes the keys of chats at it or under it**, since their history holds forgotten content.
+   - The CLI is the user acting directly, so it needs no key. It still only adds at the head.
 4. **Code sessions are guarded.** Each Claude Code session is bound to the node it started from. If the head moves off that session's path, its `UserPromptSubmit` hook blocks the next prompt and gives a link to start a new session from the head. Setting `guard: "warn"` turns the block into a warning.
 5. **Fingerprints.** Every context pack carries the hash of its path's node ids and content. The node it creates records that hash, so you can always see exactly what went into it.
 6. **Known gap:** Claude's own cross-chat memory sits outside alog. The docs and UI tell you to turn it off for spaces where isolation matters.
@@ -322,18 +334,26 @@ A context pack is what a new chat receives: Markdown built from the path, root f
 
 ### Claude Desktop
 
-- **`alog mcp`** (installed with `alog install claude-desktop` into `claude_desktop_config.json`) works across all spaces, because Desktop isn't tied to a folder. Every tool names its space and graph. When unsure which one, Claude calls `spaces` and asks. The tools are:
-  - `spaces`
-  - `new_graph(space, name)`
-  - `context(space, graph, node?)`
-  - `checkpoint(space, graph, parent, title, summary, open_questions?)`
-  - `decide(space, graph, parent, decision, rejected?, why?)`
-  - `log_decision` (the existing tool)
-- **A node is created** when Claude checkpoints (the idea moved forward) or when you decide something. Decisions are explicit (`decide`, or a button in the UI). The local model can also *suggest* decisions from checkpoint summaries, which you confirm in the UI.
-- **New chat from a node** opens `claude://claude.ai/new?q=<seed>`. Desktop prefills the message, and you review it and send.
-  - The seed is the context pack if it fits under ~12k characters.
-  - Otherwise it's a short message asking Claude to call `context`.
-- **For code nodes**, the link is `claude://code/new?q=<seed>&folder=<project>`, which starts a new Claude Code session.
+- **`alog mcp`** is installed with `alog install claude-desktop` into `claude_desktop_config.json`, keeping a `.alog-backup` of the old file.
+  - It serves the memory-graph tools in any folder, plus `log_decision` when started in a project alog tracks.
+  - The server's instructions tell Claude when to checkpoint and when to decide.
+- **The tools:**
+  - `spaces`: names only, never content
+  - `new_graph(space, name)`: creates the space if needed, and returns this chat's key
+  - `open_graph(space, graph)`: opens a new chat at the head
+  - `context(key)`
+  - `checkpoint(key, title, summary, open_questions?)`
+  - `decide(key, decision, rejected?, why?, title?)`
+  - `branch_from(key, node)`: only to a node the chat has seen; it opens a new chat there
+- **A node is created** when Claude checkpoints (the idea moved forward) or when you decide something.
+  - Decisions are explicit: `decide`, or a button in the UI.
+  - The local model can also *suggest* decisions from checkpoint summaries, which you confirm in the UI (stage 11).
+- **New chat from a node:** `alog open [node]` moves the head there and opens `claude://claude.ai/new?q=<seed>`.
+  Desktop prefills the message, and you review it and send.
+  - The seed is the context pack plus the chat key, when it fits in 12,000 characters.
+  - Otherwise it's a short message asking Claude to call `context` with the key.
+  - `--print` gives the link, and `--seed` gives the text to paste anywhere.
+- **For code nodes** (stage 12), the link will be `claude://code/new?q=<seed>&folder=<project>`.
 
 ### Graph UI
 
@@ -364,6 +384,6 @@ A context pack is what a new chat receives: Markdown built from the path, root f
 7. ✅ **Search index** (`.alog/index.json`, incremental, JSON instead of SQLite) with **`alog search`**, and the **`alog web`** timeline
 8. ✅ **Editor extension** (VS Code / Cursor): who wrote this line, with prompt, session and decisions; localhost links; restore any checkpoint with two confirmations
 9. ✅ **Graph core:** spaces, nodes, head and active path, make active, forget (whole subtree), context pack and fingerprint, CLI (`alog space`, `alog node`, `alog context`), with tests proving reads never leave the path
-10. **Claude Desktop:** MCP tools `spaces` / `context` / `checkpoint` / `decide` with write guards, `alog install claude-desktop`, and `claude://` links to start a new chat from a node
+10. ✅ **Claude Desktop:** MCP tools with chat keys (`spaces`, `new_graph`, `open_graph`, `context`, `checkpoint`, `decide`, `branch_from`), `alog install claude-desktop`, and `claude://` links to start a new chat from a node
 11. **Graph UI:** the Graph tab with the tree, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, and confirming suggested decisions
 12. **Code as a graph:** rewind moves the head and the next turn branches from it, inactive code branches, true forget in the shadow repo (subtree, notes rewritten, events scrubbed, gc), and the Claude Code prompt guard

@@ -8,6 +8,8 @@ import (
 	"os"
 	"time"
 
+	"alog/internal/brain"
+	"alog/internal/brainmcp"
 	"alog/internal/engine"
 	"alog/internal/event"
 	"alog/internal/mcp"
@@ -18,14 +20,30 @@ import (
 // decision to join its open turn.
 const activeWindow = 2 * time.Hour
 
-// cmdMCP serves the log_decision tool over stdio for any MCP-capable agent.
+// cmdMCP serves alog's tools over stdio for any MCP client: the memory-graph
+// tools always (Claude Desktop, or any agent), plus log_decision when started
+// in a project alog tracks.
 func cmdMCP(args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	dir := fs.String("dir", "", "project directory (default: $ALOG_DIR, the agent's project dir, then the current directory)")
 	_ = fs.Parse(args)
 
+	home, err := brain.Home()
+	if err != nil {
+		return err
+	}
+	srv := mcp.Server{Version: version, Instructions: brainmcp.Instructions, Tools: brainmcp.Tools(home, nil)}
 	root := firstNonEmpty(*dir, os.Getenv("ALOG_DIR"), os.Getenv("CLAUDE_PROJECT_DIR"), os.Getenv("CURSOR_PROJECT_DIR"), ".")
-	return mcp.Serve(os.Stdin, os.Stdout, version, func(d event.DecisionPayload) (string, error) {
+	if _, err := store.Find(root); err == nil {
+		srv.Instructions = mcp.DecisionInstructions + "\n\n" + srv.Instructions
+		srv.Tools = append([]mcp.Tool{mcp.DecisionTool(decisionLogger(root))}, srv.Tools...)
+	}
+	return srv.Serve(os.Stdin, os.Stdout)
+}
+
+// decisionLogger records log_decision calls into the project at root.
+func decisionLogger(root string) mcp.LogFunc {
+	return func(d event.DecisionPayload) (string, error) {
 		eng, err := engine.Open(root)
 		if errors.Is(err, store.ErrNotInitialized) {
 			return "", fmt.Errorf("alog isn't tracking %s (run `alog init` there)", root)
@@ -47,7 +65,7 @@ func cmdMCP(args []string) error {
 			where = fmt.Sprintf("the last finished turn (%d)", s.Turn)
 		}
 		return fmt.Sprintf("Recorded in alog: %q, attached to %s of session %s.", d.What, where, short12(s.Session)), nil
-	})
+	}
 }
 
 // pickSession chooses the session a decision belongs to: the one named by

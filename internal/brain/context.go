@@ -118,12 +118,5 @@ func render(p Pack) string {
 			}
 		}
 	}
-	b.WriteString("---\n")
-	parent := "parent " + p.Node
-	if p.Node == "" {
-		parent = "no parent, since it's the first node"
-	}
-	fmt.Fprintf(&b, "To save progress, call the alog `checkpoint` tool (space %q, graph %q, %s) when the thinking moves forward, ", p.Space, p.Graph, parent)
-	b.WriteString("and `decide` when the user decides something. Use each new node's id as the next parent.\n")
 	return b.String()
 }

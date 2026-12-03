@@ -76,9 +76,14 @@ Memory graph (ideation and code; --space S picks a space, --graph G a graph):
                              independent copy into another graph
   alog context [node] [--json]
                              what a new chat from there would know (active path only)
+  alog open [node] [--print | --seed]
+                             new Claude Desktop chat from there (default: the head),
+                             prefilled with what it remembers and a chat key
 
   alog install <agent> [--shared | --global | --print]
                              hook alog into an agent (claude-code, cursor)
+  alog install claude-desktop [--config FILE | --print]
+                             memory-graph tools in Claude Desktop (restart it after)
   alog install vscode [--cursor] [--vsix FILE]
                              editor extension: who wrote this line, prompt, decisions,
                              restore any checkpoint
@@ -131,6 +136,8 @@ func main() {
 		err = cmdTree(os.Args[2:])
 	case "context":
 		err = cmdContext(os.Args[2:])
+	case "open":
+		err = cmdOpen(os.Args[2:])
 	case "hook":
 		err = cmdHook(os.Args[2:])
 	case "install":
@@ -286,9 +293,12 @@ func cmdHook(args []string) error {
 // Cursor: the project's .cursor/hooks.json (Cursor has no local-only file), or
 // ~/.cursor/hooks.json with --global.
 func cmdInstall(args []string, install bool) error {
-	const usageLine = "usage: alog install|uninstall <claude-code | cursor | vscode> [--shared | --global | --print] [--dir D]"
+	const usageLine = "usage: alog install|uninstall <claude-code | cursor | claude-desktop | vscode> [--shared | --global | --print] [--dir D]"
 	if len(args) > 0 && args[0] == "vscode" {
 		return cmdInstallEditor(args[1:], install)
+	}
+	if len(args) > 0 && args[0] == "claude-desktop" {
+		return cmdInstallDesktop(args[1:], install)
 	}
 	if len(args) == 0 || (args[0] != "claude-code" && args[0] != cursor.AgentName) {
 		return errors.New(usageLine)

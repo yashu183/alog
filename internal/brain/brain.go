@@ -617,6 +617,14 @@ func (s *Space) Add(gid string, n Node) (Node, error) {
 		}
 		return Node{}, &StaleError{Graph: g.Name, Parent: n.Parent, Head: g.Head, ParentActive: active}
 	}
+	return s.addLocked(gid, g, n)
+}
+
+// addLocked writes a checked node under the head. Call with the lock held.
+func (s *Space) addLocked(gid string, g Graph, n Node) (Node, error) {
+	if n.Parent != g.Head {
+		return Node{}, &StaleError{Graph: g.Name, Parent: n.Parent, Head: g.Head}
+	}
 	n.ID = newID("n", func(id string) bool { return exists(s.nodePath(gid, id)) })
 	n.Created = now()
 	n.Updated = time.Time{}
@@ -725,6 +733,10 @@ func (s *Space) Forget(gid, nid string) ([]Node, error) {
 		if err := s.saveGraph(g); err != nil {
 			return nil, err
 		}
+	}
+	// Chats bound to deleted nodes hold forgotten content: they lose their keys.
+	if err := s.dropChats(gid, gone); err != nil {
+		return nil, err
 	}
 	// Delete children before parents, so an interrupted forget leaves no orphans.
 	for i := len(gone) - 1; i >= 0; i-- {

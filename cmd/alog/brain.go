@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"alog/internal/brain"
+	"alog/internal/brainmcp"
 	"alog/internal/store"
 	"alog/internal/view"
 )
@@ -545,4 +546,55 @@ func confirmWord(word string) bool {
 	fmt.Printf("Type %s to confirm: ", word)
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	return strings.TrimSpace(line) == word
+}
+
+// cmdOpen starts a new Claude Desktop chat from a node: the node becomes the
+// head ("continue from here"), and the chat opens prefilled with what it
+// remembers and its chat key.
+func cmdOpen(args []string) error {
+	fs := flag.NewFlagSet("open", flag.ExitOnError)
+	f := addSpaceFlags(fs)
+	printOnly := fs.Bool("print", false, "print the claude:// link instead of opening it")
+	seedOnly := fs.Bool("seed", false, "print the first message instead of opening it (to paste anywhere)")
+	pos := parseArgs(fs, args)
+	s, g, err := openGraph(f)
+	if err != nil {
+		return err
+	}
+	tip := g.Head
+	if len(pos) > 0 {
+		n, err := s.Node(g.ID, pos[0])
+		if err != nil {
+			return err
+		}
+		if n.ID != g.Head {
+			if _, err := s.Activate(g.ID, n.ID); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "continuing from %s %q: nodes after it are inactive now\n", n.ID, n.Title)
+		}
+		tip = n.ID
+	}
+	key, err := s.IssueKey(g.ID, tip, "cli")
+	if err != nil {
+		return err
+	}
+	pack, err := s.Context(g.ID, tip)
+	if err != nil {
+		return err
+	}
+	seed := brain.Seed(pack, key)
+	link := brain.NewChatURL(seed)
+	switch {
+	case *seedOnly:
+		fmt.Print(seed)
+	case *printOnly:
+		fmt.Println(link)
+	default:
+		if err := brainmcp.OpenURL(link); err != nil {
+			return fmt.Errorf("couldn't open Claude Desktop (%w). Paste this instead: alog open --seed", err)
+		}
+		fmt.Printf("opened a new Claude Desktop chat from %q (%d %s remembered). Review the message and send it.\n", g.Name, len(pack.Path), plural(len(pack.Path), "node", "nodes"))
+	}
+	return nil
 }
