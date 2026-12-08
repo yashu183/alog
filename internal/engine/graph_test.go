@@ -49,10 +49,13 @@ func (h *harness) node(sp *brain.Space, gid, title string) brain.Node {
 // B. Forgetting C deletes it from the shadow repo for good.
 func TestCodeAsAGraph(t *testing.T) {
 	h := newHarness(t)
-	h.turn("s0", "before any graph", "main.go", "package main // 0\n") // not in a graph: stays out of it
+	h.turn("s0", "before any graph", "main.go", "package main // 0\n") // starts a graph named after the project
 	sp, err := brain.OpenRepoSpace(h.dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if gs, _ := sp.Graphs(); len(gs) != 1 || gs[0].Name != filepath.Base(h.dir) {
+		t.Fatalf("a project with no graph should get one: %+v", gs)
 	}
 	g, err := sp.NewGraph("login", "")
 	if err != nil {
@@ -224,5 +227,104 @@ func TestExtractionAfterForget(t *testing.T) {
 	// B was forgotten: nothing to save, and no error.
 	if err := h.eng.SetExtractedTurn(b.Snapshot, record.Parse(bNote.Note), "model:test", d); err != nil {
 		t.Fatalf("extraction of a forgotten turn: %v", err)
+	}
+}
+
+// Graphs exist but none is in use (the user forgot the current one): turns
+// stay out of the memory graph rather than starting another.
+func TestNoGraphInUseStartsNone(t *testing.T) {
+	h := newHarness(t)
+	sp, _ := brain.OpenRepoSpace(h.dir)
+	keep, _ := sp.NewGraph("keep", "")
+	gone, _ := sp.NewGraph("gone", "")
+	if err := sp.ForgetGraph(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sp.Current(); ok {
+		t.Skip("forgetting the current graph picks another one")
+	}
+	h.turn("s1", "A", "main.go", "package main // A\n")
+	gs, _ := sp.Graphs()
+	if len(gs) != 1 || gs[0].ID != keep.ID {
+		t.Fatalf("graphs: %+v", gs)
+	}
+}
+
+// Code sessions are bound to their branch by id. Several branches can end at
+// the node a session is at; its turns go to its own branch only. Once another
+// branch is selected the session is behind (the files are the head's), but an
+// unguarded session's turns still extend its own branch, even parked, which
+// keeps its status.
+func TestCodeSessionsKeepTheirBranch(t *testing.T) {
+	h := newHarness(t)
+	sp, err := brain.OpenRepoSpace(h.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := sp.NewGraph("login", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.turn("s1", "A", "main.go", "package main // A\n")
+	h.turn("s1", "B", "main.go", "package main // B\n")
+	a, b := h.node(sp, g.ID, "A"), h.node(sp, g.ID, "B")
+	x, err := sp.Explore(g.ID, b.ID, "x", "test") // ends at B, like main
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.turn("s1", "C", "main.go", "package main // C\n")
+	c := h.node(sp, g.ID, "C")
+	info, _ := sp.Branches(g.ID)
+	main := ""
+	for _, br := range info.Branches {
+		switch {
+		case br.Status == brain.Selected:
+			main = br.ID
+			if br.Tip != c.ID {
+				t.Fatalf("main's tip %s, want C", br.Tip)
+			}
+		case br.ID == x.Branch.ID && br.Tip != b.ID:
+			t.Fatal("s1's turn went to the explored branch")
+		}
+	}
+	st, err := h.eng.Store.LoadSession("s1")
+	if err != nil || st.Branch != main {
+		t.Fatalf("s1 bound to %q, want main %q", st.Branch, main)
+	}
+
+	// Another branch selected: s1 is behind, but its turns stay on main.
+	y, err := sp.Explore(g.ID, a.ID, "y", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.SelectBranch(g.ID, y.Branch.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ck, _ := h.eng.CheckSession("s1"); !ck.Behind {
+		t.Fatal("a session off the selected branch must be behind: the files are the head's")
+	}
+	h.turn("s1", "D", "main.go", "package main // D\n")
+	d := h.node(sp, g.ID, "D")
+	if cur, _ := sp.Graph(g.ID); d.Parent != c.ID || cur.Head != a.ID {
+		t.Fatalf("D under %s, head %s", d.Parent, cur.Head)
+	}
+
+	// Parked: the guard says so, and a turn extends it without resuming it.
+	if _, err := sp.ParkBranch(g.ID, main, "later"); err != nil {
+		t.Fatal(err)
+	}
+	if ck, _ := h.eng.CheckSession("s1"); !ck.Behind || !strings.Contains(ck.Reason, "parked") {
+		t.Fatalf("guard on a parked branch: %+v", ck)
+	}
+	h.turn("s1", "E", "main.go", "package main // E\n")
+	e := h.node(sp, g.ID, "E")
+	info, _ = sp.Branches(g.ID)
+	for _, br := range info.Branches {
+		if br.ID == main && (br.Tip != e.ID || br.Status != brain.Parked || br.Reason != "later") {
+			t.Fatalf("main after a code turn while parked: %+v", br)
+		}
+	}
+	if e.Parent != d.ID {
+		t.Fatalf("E under %s", e.Parent)
 	}
 }

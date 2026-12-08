@@ -336,6 +336,67 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - **Found during the end-to-end run:** a background extraction still running when a forget rewrote the history failed on the kept turn's old hash.
   - `SetExtractedTurn` now finds the turn again by session and number, or saves nothing if it was forgotten.
 
+### 2026-12-07: A chat with no key starts its own graph
+
+- **Found in use:** a Claude Desktop Code-tab chat (no folder) had the alog connector and could see all its tools, but made zero calls. The design talk was lost.
+  - The instructions assumed a graph already existed. The only line for a keyless chat was the passive "To start a new idea, call new_graph".
+- **Decision: create silently.** When a keyless chat turns into real thinking (designing, planning, weighing options), Claude calls `spaces`, then `new_graph` in the fitting space (or a new one), then `checkpoint`. It doesn't ask first or announce it.
+  - Rejected: asking once before creating. Chosen by the user so saving never depends on remembering to ask.
+  - Guard against clutter: not for quick questions, lookups or one-off tasks, and never for a chat that already has a key.
+- Only the MCP instructions and the `new_graph` description changed. The tools themselves didn't need to.
+
+### 2026-12-07: Every flow saves (Code sessions anywhere, repos with no graph, chat mode)
+
+- **Found in use:** after the instruction change and a Desktop restart, chat mode still made zero alog calls. Desktop's log shows alog connected and its 7 tools announced, and no `tools/call` ever.
+  - So anything that waits for the model to decide to call alog is unreliable. Hooks are the only path the model can't skip, and only Claude Code has them.
+- **Claude Code outside an alog project now saves to the memory graph** (`internal/capture`). Before, the hook dropped these events (`ErrNotInitialized`).
+  - One graph per session, in a space named after the folder. Sessions with no folder (Desktop's scratch workspaces) go to the "Claude Code" space.
+  - The graph is named after the first real prompt. A clash gets " (2)".
+  - A checkpoint per turn: title from the prompt, summary "Asked: …" plus the reply (4000 chars max, redacted like every node).
+  - A session gets a graph only once a reply reaches 400 characters, so quick questions stay out. After that, every turn is saved.
+  - The session holds a normal chat key, so continuing from another node or forgetting the graph stops it saving. It never writes into the new branch.
+  - The local model suggests decisions after each checkpoint, in a detached `alog capture-suggest` process. Problems go to `~/.alog/errors.log`.
+  - Notifications (`<task-notification>`, `<agent-message …>`) and local commands aren't treated as prompts.
+- **A project with no graph gets one on its first turn**, named after the project. Before, turns of an `alog init` project never reached the Memory tab until someone ran `alog graph new`.
+  - If graphs exist but none is in use, nothing is started: that state comes from the user forgetting the current graph.
+- **The MCP instructions now depend on the client.** `claude-code` (its real `clientInfo.name`, checked in the binary) is told the hooks save the session and not to call `new_graph`, `checkpoint` or `decide` unless asked. Other clients keep "start a graph yourself without asking".
+  - Rejected: one set of instructions for everyone. In Claude Code, the model and the hooks would each make a graph for the same session.
+- **Chat mode has no hooks, so it stays instruction-driven.** The reliable lever there is Desktop's personal preferences, which the model sees in every chat.
+- **Desktop's Code tab puts a `<system-reminder>` block before the first prompt.** Capture strips those blocks (`CleanPrompt`). The first captured graph was titled `<system-reminder>` until this fix.
+- **Decisions found by the local model are added automatically** (`brainmcp.AutoDecide`, used by MCP checkpoints and capture). The conversation already settled them, so asking the user again was a pointless step (user's call, 2026-12-07).
+  - `"confirm": true` in the extract settings brings back the waiting suggestions. The Memory tab's "Look for decisions" button still shows suggestions for review, since the user starts it.
+  - Repo code graphs stay one code node per user turn, with no decision nodes (user's call, 2026-12-07). A turn's decisions stay on its snapshot (Timeline, `alog show`), so every node in a code graph is a point the files can be rewound to.
+  - Model quality (`qwen3:8b`) is accepted as is. A bad decision can be forgotten in the Memory tab.
+- **Bug fixed: confirming a decision left the chat behind.** `ConfirmSuggestion` added the node at the head without moving the chat's tip, so the chat's next save failed with "behind". Chats at the old head now move to the new decision.
+- Install: `alog install claude-code --global`.
+
+### 2026-12-07: Capture distills each turn (no copies), and tracks who decided
+
+- **Found in use:** capture copied "Asked: <prompt>" plus the reply into one node, titled with the prompt. The checkpoint prompt then read that copy, cut at 4000 chars, so later sections (error handling) never reached the model. It also asks for decisions "the PERSON made", which fits a brainstorm, not an agent's recommendations.
+- **Now: the hook only queues the turn, and a background worker (`alog capture-work`) distills it** with qwen3:8b (`extract.Distill`, `internal/extract/distill.go`). The model reads the prompt, the full reply (up to 24k chars) and readable reasoning. Nothing of the reply is stored.
+  - Output: graph name, a 3-7 word heading, a 2-3 sentence summary, open questions, and up to 8 decisions, one per topic. Each decision has topic, choice, why, rejected ("option: reason"), who (user or agent) and the source sentence.
+  - Each decision becomes its own decision node titled "Topic: choice", chained after the checkpoint.
+  - Without a model: a heading from the prompt and the reply's first paragraph as the summary. No made-up decisions.
+- **Who decided** (`Choice.By`, user or agent, user's call): "user" only when the source sentence is in the person's message (checked in code, not trusted from the model). The model also gets the open agent proposals and says which ones the person accepted ("ok, go with that"). An accepted proposal becomes a user decision that revises the agent's. A new decision on the same topic revises the old one. An agent decision never overrules a user decision.
+- **Reasoning:** Claude Code mostly keeps only a signature for thinking (370 of 3,283 recent blocks had text, and the Postgres session's was empty). So reasoning is read when present, but the reply is the main source.
+- **Reasoning is off for distilling.** With it on, qwen3:8b looped on the real Postgres reply and never answered (4 and 10 minute timeouts), and the 50 s success earlier was luck. Without it, a turn takes 20-30 s.
+  - The schema is written out by hand so fields come in the order evidence → why → choice. Go's map sorted "why" last, and the model then left it empty almost every time.
+  - Distill gets at least 10 minutes, since other alog runs may be using Ollama, which answers one request at a time.
+- **The web view shows who decided** (a "you decided" or "agent proposed" badge), "replaced" on revised decisions, and why / rejected / the source sentence when a node is clicked. Decision rows are indented under their checkpoint. Context packs say "Decided by the user" or "Proposed by the assistant, not yet confirmed".
+- `alog capture-import <transcript.jsonl> [--cwd D]` rebuilds a past Claude Code session the same way. It was used to rebuild the Postgres graph.
+- **Fixes after the first real session (SaaS strategy, Code tab):**
+  - Who decided now follows only where the source sentence is (the person's message or the assistant's text). qwen3:8b had labelled the user's own stated direction as "agent".
+  - The prompt asks for every choice the person states first (even tentative ones), then the assistant's, with at most one per topic from each side.
+  - The agent's different choice on a topic the person decided is kept beside it as a proposal, not dropped. The person's new choice replaces their own earlier one, or the agent's proposal if they had none.
+  - Capture checks repeats by topic and exact choice, not with `DecideAs`. Its word overlap took "Config format: TOML" for a repeat of "Config format: YAML".
+  - `<pasted_content>` wrappers are stripped from prompts.
+  - A "why" that narrates ("The user's stated…") is dropped in code.
+- **Accepting a proposal marks it in place** (`Choice.ProposedBy` = agent, `By` = user, `Accepted` = the person's sentence). No new node, so nothing shows as "replaced" and topics don't appear twice. Found in use: qwen claimed the user accepted all 4 proposals, including Geography, which they never mentioned. Each acceptance copied the proposal into a new node, and the user's own new choices were stacked on top.
+  - An acceptance counts only if qwen quotes a sentence from the person's message that shares a meaningful word with that proposal. A choice the person states on the same topic in the same message wins over accepting.
+- **More code-side guards on qwen's answer:** a choice with a number not in the conversation is dropped ("$14,400/year" for "$144/year"). A choice must share a word with its quoted sentence, or it can't be credited to the person. A reason on the person's choice must share words with their message, or it's emptied.
+- **Known limit:** qwen3:8b misses choices (in the SaaS turn 2 it missed "freelancer-focused" and the restated pricing) and misattributes some (the user's stack came out as "agent proposed" because its sentence didn't match). The guards stop wrong claims but can't add missing ones. qwen3:8b's reasons are often weak or invented, and choices are sometimes vague. The machine has 48 GB RAM, so a bigger model (qwen3:14b, qwen3:30b-a3b) is an option.
+- Desktop chat checkpoints (MCP) still use the old checkpoint prompt with no "who". They have no reply to read, only Claude's checkpoint text. A project-local copy of the same hooks is then redundant and should be removed (`alog uninstall claude-code` in that project), so turns aren't recorded twice.
+
 ---
 
 ## Progress
@@ -452,6 +513,48 @@ My design calls (details in DESIGN.md, "Memory graph"):
   - After forgetting 5 nodes, no text from them was left on disk, and the chat key and suggestion files were gone. The console was clean.
   - In this repo, the timeline was unchanged and both tabs showed.
 
+### 2026-12-04: Delete a space from the web view ✅
+- **Why:** deleting a space's graphs left the space behind, empty. `new_graph` creates a space whenever Claude names a new one, so test chats leave empty spaces, and only the CLI could delete them (`alog space forget`).
+- **The change:**
+  - Each space header in the Memory tab has a ⋯ menu with "Delete space…". You confirm by typing the space's name. It calls `POST /api/space/{space}/forget`, with the same token, Origin and body checks as the other writes.
+  - The graph menu now uses the same `rowMenu` helper.
+- **Decided:** this repo's own space is only deleted once it has no graphs (409 otherwise). Each graph's code snapshots must be forgotten through the shadow repo, with its own refusals. Removing the folder would leave the snapshots behind.
+- **Tests:** `internal/web/space_test.go` covers the token, a wrong name, deleting with a graph and a chat key, an empty space, a path in the ref, and the repo space refused until its graph is gone. A headless Chrome run deleted both spaces with a clean console.
+- **Possible next:** have `new_graph` reuse an existing space when one fits (call `spaces` first), so chats stop making new ones.
+
+### 2026-12-04: Decision capture without redundant nodes ✅
+- **Why the "Scheduling SaaS" test made 10 nodes (12 with 2 confirmed suggestions):**
+  - The v2 decisions restated v1 with no link to them, and the after-pivot checkpoint repeated all four.
+  - Suggestions then promoted the project's framing sentence and a sentence *about* revisions, and both were confirmed.
+- **Decided:**
+  - **`decide` skips repeats** of a current decision on the chat's path. It returns "Already recorded as nX", which is not an error, so MCP clients keep working.
+  - **`decide` takes `revises`** (an earlier decision's id), stored as an optional `revises` field on the new node.
+    - It's validated: a current decision on the chat's path.
+    - The context marks "Replaced by #N" and "Revises #M". The fingerprint doesn't cover `revises`, so no fingerprint changed.
+  - **"Current"** means not revised by a later decision on the path. Repeats and suggestions are compared only against current decisions, so going back to an old choice isn't blocked.
+  - **No automatic revision detection.** Without `revises`, a changed decision is recorded as new, the same as before. Telling "pricing changed" from "a second pricing decision" needs the agent, so the tool description asks for `revises`.
+  - **The local model isn't asked after a checkpoint** when the chat recorded decisions since its previous checkpoint. "Look for decisions" in the web view still works.
+  - **The model prompt** treats project framing, goals, the process and sentences about earlier decisions as "other".
+  - **Suggestions are not compared against checkpoints**, although the request asked for it. Checkpoints hold proposals and questions, so a later real decision would be hidden. Only decisions are compared.
+  - Tool descriptions and server instructions now say when to decide, when not to, and how to revise.
+- **Not changed:** existing nodes (no merging or deleting), the web view's buttons, `alog node add`, and code nodes.
+- **Tests:** `internal/brainmcp/capture_test.go`, through the MCP tools. It covers a repeat, discussing without changing, a new decision (and $59 vs $49), revising (history, context marks, invalid targets, going back to v1), brainstorming, and a checkpoint that sums up decisions. It passes 5 runs under the race detector.
+
+### 2026-12-03: Memory quality fixes from the "SaaS from scratch" audit ✅
+- **The audit** (read-only, of the Desktop test graph):
+  - The 10 nodes are not accidental duplicates: 4 decisions, 4 revisions or replacements, and 2 checkpoints.
+  - Problems found: the context presented replaced decisions as current, and the 6 waiting suggestions were repeats or broken.
+- **The context header** now says that later decisions override earlier ones they explicitly replace or change, and that the rest still hold. The fingerprint is computed from the nodes only, so it didn't change (the real graph's is still `4f90bcf54befc021`).
+- **Suggestions:**
+  - The checkpoint title is no longer given to the model as a sentence.
+  - The sentence splitter doesn't split after incl., e.g., i.e., vs., cf., approx., esp. or w.r.t. "etc." only joins when the text goes on in lowercase or with a number.
+  - `Space.Suggest` drops a suggestion that repeats a decision on the path. It counts as a repeat when two thirds of its words, and every number and negation in it, are in one decision's title and choice.
+- **Decided to err towards keeping:** a repeat left in costs a click on Dismiss, but a dropped decision is lost silently. So:
+  - Rejected options aren't compared, so a suggestion that brings one back is kept.
+  - The pricing sentence "…no free tier" is still suggested, because the decision says "Replace freemium" (no matching negation).
+- **Not done yet, on purpose:** a `replaces` relation between decisions. The user wants to test the simpler fixes first.
+- The 6 old suggestions in the real graph are left as they are. "Look for decisions" again, or Dismiss, clears them.
+
 ### 2026-12-03: Step 12 (code as a graph) ✅ done and verified
 - **New and changed code:**
   - `internal/shadow/rewrite.go`: `Drop` (re-parent the main line, rebase step chains, delete refs, rebuild notes with hashes updated) and `Purge` (reflog expire, gc).
@@ -525,3 +628,64 @@ My design calls (details in DESIGN.md, "Memory graph"):
 10. ✅ Claude Desktop: MCP `spaces` / `context` / `checkpoint` / `decide` with write guards, `alog install claude-desktop`, `claude://` new-chat links
 11. ✅ Graph UI: Memory tab, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, confirm suggested decisions
 12. ✅ Code as a graph: rewind branches, inactive code branches, true forget in the shadow repo, Claude Code prompt guard
+
+## 2026-12-07 — Attribution and narration checks (after the 8b vs 30b comparison)
+
+- A decision credited to the person can't carry a concept only the assistant used ("Branded free plan" when they said "the free plan"). Its sentence then goes to acceptance resolution instead.
+- The model sees all current decisions, both sides', plus the person's earlier messages, so "keep the proposed stack" can keep the person's own stack, which is confirmed in place with its sentence.
+- An acceptance is resolved against every decision its sentence fits. It must use what sets one apart, else it falls to the person's own decision only when the others differ by assistant-only words, else nothing is guessed.
+- Paraphrases with no shared word pass only when the model, asked about that one decision alone, says the sentence states it. A broad approval naming several accepts none.
+- Narration is a participant doing something in the conversation, or "explicitly", anywhere in the text. Rejected options are checked one by one against the same speaker's rejecting sentences.
+- The "is this sentence about the choice" word check stays exact. Stemming made "designers" match "design the config".
+
+## 2026-12-07 — Multi-decision acceptance, causal reasons, record-based summaries
+
+- The model only flags which of the person's sentences accept something. Each sentence is split into parts, and every earlier decision is checked against each part, so one sentence can accept several decisions, each citing it. An ambiguous part accepts nothing without cancelling the clear ones.
+- A part that keeps something can't accept a decision that removes or defers the same thing, and the reverse ("retain the portal" vs "cut the portal").
+- A reason needs explicit causal wording ("because", "since", "so that", "which is why"…) in the speaker's own sentence about the decision. It is stored in the source's own words. Adjacent sentences and shared vocabulary give no reason.
+- The turn summary is built from validated records ("Pricing — $15/month (you confirmed).") plus up to two neutral sentences of the model's summary that touch no decision subject and narrate nothing.
+- Restating the same choice while accepting it is a confirmation. Only a different stated choice blocks the acceptance.
+
+## 2026-12-07 — Memory tab draws the graph
+
+- The Memory tab has a Split · Full · List switch, remembered in the browser (alog.gview). Split draws the graph left to right with details beside it. Full draws it top-down across the page with details floating in it. List is the old indented list.
+- The graph is cards and arrows (internal/web/static/gcanvas.js, plain SVG and HTML, no library). Inactive branches are dashed and faded, the head has a green ring.
+- Cards drag, the background pans, pinch or Cmd-scroll zooms. Dragged positions are kept per graph and layout in localStorage only, never in the graph files. The tidy button resets them.
+- Node details now say which node they follow, with a link.
+- Designed through a preview mock (.preview-first/memory-graph, v1 and v2).
+
+## 2026-12-08 — Same-meaning restatements confirm, summaries follow what was saved
+
+- extract.SameDecision treats two decisions as the same when their numbers match exactly and every differing word is a topic word ("$15/month, $144/year" = "$15/month or $144/year", "Free plan limit: 2 clients" = "Free plan: Free plan for up to 2 clients"). A differing number or choice word is a genuine change.
+- A person's restatement confirms the original node in place (or accepts it, if the agent proposed it), keeping the original wording and sentence and recording the new one. An agent restatement adds nothing.
+- Capture plans every record's outcome (add, replace, confirm, accept, skip) before writing, then writes the checkpoint summary from those outcomes. New and changed decisions come first, then confirmations.
+
+## 2026-12-08 — Named branches approved (design only, in DESIGN.md)
+
+- Direction approved: named branch records over the existing parent tree, built in three phases (records and lifecycle, then parallel writes, then comparison).
+- User decisions: selection records metadata with an optional reason and never creates a Direction decision. Chats stay isolated to their branch unless they opt in. No automatic merge, copies keep provenance.
+- Key design choices: confirmations become facts anchored on the turn's node and apply only to paths containing it. All branch metadata lives in branches.json because older binaries drop unknown fields when they rewrite graph.json, chats.json or node files. A branch_seq in graph.json detects older-binary changes, which go to needs-review and are never auto-reconciled.
+
+## 2026-12-08 — Branches phase 1 built (not installed)
+
+- internal/brain/branches.go: branch records in branches.json (seq, head, prev_head, pending chat move, branches, confirmations, copies), graph.json branch_seq, <space>/format = 2.
+- Graphs without records behave exactly as before. Branches are worked out on read and records are written only by alog branch commands.
+- Confirmations are anchored on the turn's checkpoint and applied in Path. Capture no longer edits decision files.
+- Needs-review: head first (keep-branches parks the other line, adopt-head selects graph.json's line), then missing tips (repoint or drop). No resolution deletes nodes.
+- Phase 3 (comparison) not started.
+
+## 2026-12-08 — Branches phase 2 built (not installed)
+
+- User decisions: branch_from stays as it was (switch direction, the old chat stops). A separate explore creates a parallel live branch from any node and keeps the selection. Branch id is authoritative for chat-bound operations, tips are a fallback for legacy chats only, and ambiguity is refused.
+- Chat bindings (key → branch id) and retired keys live in branches.json, because older binaries rewrite chats.json. A bound chat writes at its branch's tip, and only a selected branch moves the head.
+- Unbound chats keep the old rule (they write only at the selected tip). Graphs without records are unchanged.
+- Continue here, Make active and branch_from retire the chats of the line they leave. Select doesn't touch chats.
+- Code sessions store their branch id in the session record. Turns extend that branch even when it is parked or abandoned, without changing its status. The prompt guard still requires the head's line, because the files on disk are the head's.
+- No MCP tool lists branches, because branch names are other lines' node titles (isolation until phase 3).
+
+## 2026-12-09 — Explore opens Claude Code for captured graphs
+
+- Found in the live test: a Code-tab session opened from Explore saved its checkpoint on the explored branch through MCP, and the capture hook saved the same turn again in a new graph ("Freelancer SaaS product (5)").
+- User decisions: Explore on a graph captured from Claude Code opens a Claude Code session, tracked on the explored branch of the same graph. Desktop-made graphs still open a Desktop chat. The duplicate graph must never be created.
+- The capture hook adopts a known chat key from a session's first prompt. A turn where Claude saved with alog's checkpoint, decide or new_graph tools isn't captured again.
+- The Code link uses the session's folder when it still exists, else no folder (scratch workspaces are deleted with their session). Whether Claude Desktop accepts claude://code/new with no folder is unverified.

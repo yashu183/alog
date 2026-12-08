@@ -54,10 +54,16 @@ func (s *Space) Context(gid, nid string) (Pack, error) {
 		}
 		return Pack{}, fmt.Errorf("node %s is %w of graph %q (head %s): make it active first (alog node use %s)", nid, ErrInactive, g.Name, g.Head, nid)
 	}
-	p.Path = active[:end+1]
+	return s.pack(g, nid, active[:end+1]), nil
+}
+
+// pack is the context of node nid, whose path (root first, ending at nid) is
+// path: for a chat on a live branch, which isn't the active path.
+func (s *Space) pack(g Graph, nid string, path []Node) Pack {
+	p := Pack{Space: s.Info.Name, Graph: g.Name, GraphID: g.ID, Node: nid, Head: g.Head, Path: path}
 	p.Fingerprint = Fingerprint(p.Path)
 	p.Markdown = render(p)
-	return p, nil
+	return p
 }
 
 // Fingerprint identifies the exact content of a path: the ids and remembered
@@ -90,14 +96,40 @@ func render(p Pack) string {
 	} else {
 		b.WriteString("This is everything remembered on this line of thinking, oldest first. ")
 		b.WriteString("Treat it as the only prior context: nothing from other chats, branches or graphs applies.\n\n")
+		b.WriteString("Later decisions override earlier ones they explicitly replace or change. ")
+		b.WriteString("The earlier one is then history, kept to explain what changed, and is no longer current. ")
+		b.WriteString("Earlier decisions that nothing later replaces still hold.\n\n")
+		at := map[string]int{}        // node id → its number
+		revisedBy := map[string]int{} // decision id → number of the decision revising it
+		for i, n := range p.Path {
+			at[n.ID] = i + 1
+			if n.Revises != "" {
+				revisedBy[n.Revises] = i + 1
+			}
+		}
 		for i, n := range p.Path {
 			fmt.Fprintf(&b, "## %d. %s\n", i+1, n.Title)
 			fmt.Fprintf(&b, "_%s · %s_\n\n", n.Kind, n.ID)
+			if j, ok := revisedBy[n.ID]; ok {
+				fmt.Fprintf(&b, "**Replaced by #%d.** History, no longer current.\n\n", j)
+			}
+			if j, ok := at[n.Revises]; ok && n.Revises != "" {
+				fmt.Fprintf(&b, "**Revises #%d** (%s).\n\n", j, p.Path[j-1].Title)
+			}
 			if n.Summary != "" {
 				b.WriteString(n.Summary + "\n\n")
 			}
 			if d := n.Decision; d != nil {
-				fmt.Fprintf(&b, "**Decided:** %s\n", d.Choice)
+				switch {
+				case d.By == ByUser && d.ProposedBy == ByAgent:
+					fmt.Fprintf(&b, "**Proposed by the assistant, accepted by the user:** %s\n", d.Choice)
+				case d.By == ByUser:
+					fmt.Fprintf(&b, "**Decided by the user:** %s\n", d.Choice)
+				case d.By == ByAgent:
+					fmt.Fprintf(&b, "**Proposed by the assistant, not yet confirmed by the user:** %s\n", d.Choice)
+				default:
+					fmt.Fprintf(&b, "**Decided:** %s\n", d.Choice)
+				}
 				if len(d.Rejected) > 0 {
 					fmt.Fprintf(&b, "**Rejected:** %s\n", strings.Join(d.Rejected, " · "))
 				}

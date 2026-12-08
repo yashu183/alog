@@ -36,7 +36,7 @@ CHECKPOINT TEXT is split into numbered sentences like [3]. For each candidate, g
 - "decision": the person settled something: picked an option, ruled one out, committed to a direction, fixed a number or a scope.
 - "idea": an option, proposal or direction still being explored, not settled.
 - "question": something still open or to be checked.
-- "other": background, facts, context.
+- "other": background, facts, context. Also the project's framing, goal or plan ("Building a SaaS from scratch"), the process being followed ("decisions delegated to the assistant"), and sentences about earlier decisions rather than a decision ("This supersedes the old pricing").
 
 Rules:
 - Use only what the text says. Never invent a reason or an alternative.
@@ -67,7 +67,7 @@ var checkpointSchema = map[string]any{
 }
 
 // CheckpointSentences splits a checkpoint's text into the numbered sentences
-// the model sees: title, summary, then open questions.
+// the model sees: the summary, then open questions. The title is left out.
 func CheckpointSentences(title, summary string, questions []string) []string {
 	var out []string
 	add := func(text string) {
@@ -78,7 +78,8 @@ func CheckpointSentences(title, summary string, questions []string) []string {
 			}
 		}
 	}
-	add(title)
+	// The title only names the checkpoint ("Freelancer plan complete"): it
+	// isn't a sentence the user decided, so the model never sees it as one.
 	add(summary)
 	for _, q := range questions {
 		add(q)

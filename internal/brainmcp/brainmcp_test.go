@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"alog/internal/brain"
 	"alog/internal/mcp"
 )
 
@@ -16,12 +17,13 @@ import (
 type session struct {
 	t      *testing.T
 	srv    mcp.Server
+	home   string
 	opened []string
 }
 
 func newSession(t *testing.T) *session {
-	s := &session{t: t}
-	s.srv = mcp.Server{Version: "test", Instructions: Instructions, Tools: Tools(t.TempDir(), func(u string) error {
+	s := &session{t: t, home: t.TempDir()}
+	s.srv = mcp.Server{Version: "test", Instructions: Instructions, Tools: Tools(s.home, func(u string) error {
 		s.opened = append(s.opened, u)
 		return nil
 	}, nil)}
@@ -158,7 +160,139 @@ func TestToolList(t *testing.T) {
 			t.Errorf("%s schema = %v", tool.Name, tool.InputSchema)
 		}
 	}
-	if got := strings.Join(names, " "); got != "spaces new_graph open_graph context checkpoint decide branch_from" {
+	if got := strings.Join(names, " "); got != "spaces new_graph open_graph context checkpoint decide branch_from explore" {
 		t.Fatalf("tools = %s", got)
+	}
+}
+
+// A chat with no key starts its own graph once the thinking is real: spaces,
+// then new_graph, then checkpoint. A later chat on the same topic reuses the
+// space instead of making a second one.
+func TestAChatWithNoKeyStartsItsOwnGraph(t *testing.T) {
+	if !strings.Contains(Instructions, "without asking first") {
+		t.Fatal("the instructions should tell a chat with no key to start a graph itself")
+	}
+	s := newSession(t)
+	s.ok("spaces", nil)
+
+	text := s.ok("new_graph", map[string]any{"space": "Backups", "name": "pgbak"})
+	key := keyRe.FindStringSubmatch(text)[1]
+	s.ok("checkpoint", map[string]any{"key": key, "title": "Config and errors", "summary": "TOML config, typed errors, exit codes"})
+
+	s.ok("new_graph", map[string]any{"space": "backups", "name": "restore"})
+	list := s.ok("spaces", nil)
+	if strings.Count(strings.ToLower(list), "backups") != 1 || !strings.Contains(list, "pgbak") || !strings.Contains(list, "restore") {
+		t.Fatalf("spaces:\n%s", list)
+	}
+}
+
+// Claude Desktop is told to start graphs itself. Claude Code isn't, because
+// its hooks already save every session: doing both would make two graphs.
+func TestInstructionsDependOnTheClient(t *testing.T) {
+	initialize := func(client string) string {
+		srv := mcp.Server{Version: "test", InstructionsFor: InstructionsFor}
+		in := fmt.Sprintf(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":%q}}}`, client) + "\n"
+		var out strings.Builder
+		if err := srv.Serve(strings.NewReader(in), &out); err != nil {
+			t.Fatal(err)
+		}
+		var resp struct {
+			Result struct {
+				Instructions string `json:"instructions"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal([]byte(out.String()), &resp)
+		return resp.Result.Instructions
+	}
+	desktop, code := initialize("claude-ai"), initialize("claude-code")
+	if !strings.Contains(desktop, "without asking first") || strings.Contains(desktop, "hooks save") {
+		t.Fatalf("desktop instructions:\n%s", desktop)
+	}
+	if !strings.Contains(code, "hooks save every session") || strings.Contains(code, "without asking first") {
+		t.Fatalf("code instructions:\n%s", code)
+	}
+	for _, s := range []string{desktop, code} {
+		if strings.Contains(s, "%!") || !strings.Contains(s, "Call checkpoint when") {
+			t.Fatalf("instructions didn't format:\n%s", s)
+		}
+	}
+}
+
+// Explore in Claude Desktop: a chat tries an alternative from its own last
+// node. alog opens a new chat on a new branch; both chats then save to their
+// own branch, each reading only its own line, and the chosen direction stays.
+func TestDesktopExplore(t *testing.T) {
+	s := newSession(t)
+	text := s.ok("new_graph", map[string]any{"space": "Startup ideas", "name": "pricing"})
+	k1 := keyRe.FindStringSubmatch(text)[1]
+	s.ok("checkpoint", map[string]any{"key": k1, "title": "Freemium", "summary": "marker-A free tier"})
+	text = s.ok("checkpoint", map[string]any{"key": k1, "title": "Seats", "summary": "marker-B per seat"})
+	b := nodeRe.FindStringSubmatch(text)[1]
+
+	// Only from nodes this chat has seen.
+	if text, failed := s.call("explore", map[string]any{"key": k1, "node": "n00000000"}); !failed || !strings.Contains(text, "context") {
+		t.Fatalf("explore from an unseen node: %s", text)
+	}
+	text = s.ok("explore", map[string]any{"key": k1, "node": b, "name": "agency pricing"})
+	if len(s.opened) != 1 || !strings.Contains(text, "agency pricing") {
+		t.Fatalf("explore: %s", text)
+	}
+	u, _ := url.Parse(s.opened[0])
+	seed := u.Query().Get("q")
+	kx := keyRe.FindStringSubmatch(seed)[1]
+	if strings.Contains(text, kx) {
+		t.Fatal("the new chat's key leaked to this chat")
+	}
+	if !strings.Contains(seed, "marker-B") {
+		t.Fatalf("seed:\n%s", seed)
+	}
+
+	// Both save, in either order, each on its own branch.
+	s.ok("checkpoint", map[string]any{"key": kx, "title": "Agencies", "summary": "marker-X agencies"})
+	s.ok("checkpoint", map[string]any{"key": k1, "title": "Teams", "summary": "marker-C teams"})
+	s.ok("decide", map[string]any{"key": kx, "decision": "Bill agencies per client", "why": "marker-X2"})
+	s.ok("checkpoint", map[string]any{"key": k1, "title": "Annual", "summary": "marker-D annual"})
+
+	c1 := s.ok("context", map[string]any{"key": k1})
+	cx := s.ok("context", map[string]any{"key": kx})
+	for _, m := range []string{"marker-A", "marker-B", "marker-C", "marker-D"} {
+		if !strings.Contains(c1, m) {
+			t.Fatalf("main's context lacks %s", m)
+		}
+	}
+	if strings.Contains(c1, "marker-X") {
+		t.Fatal("main's context holds the alternative")
+	}
+	for _, m := range []string{"marker-A", "marker-B", "marker-X", "marker-X2"} {
+		if !strings.Contains(cx, m) {
+			t.Fatalf("the alternative's context lacks %s", m)
+		}
+	}
+	if strings.Contains(cx, "marker-C") || strings.Contains(cx, "marker-D") {
+		t.Fatal("the alternative's context holds main's later nodes")
+	}
+
+	// Parked, the alternative's chat is told so, and saves nothing.
+	sp, g, _, err := brain.FindKey(s.home, kx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xb, ok, err := sp.ChatBranch(g.ID, kx)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	if _, err := sp.ParkBranch(g.ID, xb.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if text, failed := s.call("checkpoint", map[string]any{"key": kx, "title": "x", "summary": "x"}); !failed || !strings.Contains(text, "parked") {
+		t.Fatalf("a parked branch's chat: %s", text)
+	}
+	s.ok("checkpoint", map[string]any{"key": k1, "title": "Still main", "summary": "marker-E"})
+
+	// open_graph still opens the chosen direction: main's head.
+	s.ok("open_graph", map[string]any{"space": "Startup ideas", "graph": "pricing"})
+	u, _ = url.Parse(s.opened[1])
+	if q := u.Query().Get("q"); !strings.Contains(q, "marker-D") || strings.Contains(q, "marker-X") {
+		t.Fatalf("open_graph seed:\n%s", q)
 	}
 }

@@ -47,8 +47,31 @@ func CodeSeed(p Pack) string {
 		"and use only what it prints as prior context.\n", p.Graph)
 }
 
-// NewCodeURL opens a new Claude Code session in folder with text prefilled.
+// ExploreCodeSeed is the first message of a Claude Code session exploring a
+// branch of a captured graph. alog's hooks find the chat key in it and record
+// every turn on the branch, so Claude is asked not to save with alog's tools
+// as well. When the context is too long for a link, Claude loads it with the
+// read-only context tool.
+func ExploreCodeSeed(p Pack, key string) string {
+	footer := fmt.Sprintf("\n---\nThis session explores a new branch of the alog graph %q (space %q). Its chat key is `%s`. "+
+		"alog's hooks record each of your turns on that branch with this key, so don't call alog's checkpoint, decide or new_graph tools here. "+
+		"Use only the context above as prior context.\n", p.Graph, p.Space, key)
+	full := p.Markdown + footer
+	if len(full) <= SeedLimit {
+		return full
+	}
+	return fmt.Sprintf("Explore a new branch of my alog graph %q (space %q). Its chat key is `%s`.\n\n"+
+		"First call the alog `context` tool with this key, and use only what it returns as prior context. "+
+		"alog's hooks record each of your turns on the branch, so don't call alog's checkpoint, decide or new_graph tools here.\n", p.Graph, p.Space, key)
+}
+
+// NewCodeURL opens a new Claude Code session with text prefilled, in folder,
+// or with no folder chosen when folder is empty.
 func NewCodeURL(text, folder string) string {
 	q := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
-	return "claude://code/new?q=" + q(text) + "&folder=" + q(folder)
+	link := "claude://code/new?q=" + q(text)
+	if folder != "" {
+		link += "&folder=" + q(folder)
+	}
+	return link
 }

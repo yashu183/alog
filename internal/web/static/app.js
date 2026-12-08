@@ -488,6 +488,7 @@ async function loadLog() {
 }
 
 function setTab(name) {
+  if (name !== "graph" && typeof graphLeave === "function") graphLeave();
   document.body.classList.toggle("tab-graph", name === "graph");
   $("tab-timeline").classList.toggle("on", name === "timeline");
   $("tab-graph").classList.toggle("on", name === "graph");
@@ -544,7 +545,7 @@ document.addEventListener("keydown", (ev) => {
   const graphTab = document.body.classList.contains("tab-graph");
   if (ev.key === "/" && !graphTab) { ev.preventDefault(); $("search").focus(); return; }
   if (ev.key !== "j" && ev.key !== "k") return;
-  const rows = [...timeline.querySelectorAll(graphTab ? ".gnode" : ".item")];
+  const rows = [...timeline.querySelectorAll(graphTab ? ".gnode, .gn" : ".item")];
   const i = rows.findIndex((r) => r.classList.contains("sel"));
   const next = rows[ev.key === "j" ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)];
   if (next) location.hash = next.getAttribute("href");

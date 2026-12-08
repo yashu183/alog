@@ -120,3 +120,30 @@ func TestPreviewInactive(t *testing.T) {
 		t.Fatal("preview of an active node should equal its context")
 	}
 }
+
+// Confirming a decision read from a chat's checkpoint extends that chat: it
+// stays at the head and keeps saving, instead of falling behind.
+func TestConfirmingKeepsTheChatGoing(t *testing.T) {
+	s, _ := NewSpace(t.TempDir(), "ideas")
+	g, _ := s.NewGraph("pgbak", "")
+	key, err := s.IssueKey(g.ID, "", "claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := s.AddAs(g.ID, key, Node{Title: "Config", Summary: "TOML, no secrets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Suggest(g.ID, cp.ID, []Suggestion{{Choice: Choice{Choice: "Use TOML for config"}}})
+	d, err := s.ConfirmSuggestion(g.ID, got[0].ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.AddAs(g.ID, key, Node{Title: "Errors", Summary: "tag by stage"})
+	if err != nil {
+		t.Fatalf("the chat fell behind after a confirm: %v", err)
+	}
+	if next.Parent != d.ID {
+		t.Fatalf("next checkpoint should follow the decision: %+v", next)
+	}
+}

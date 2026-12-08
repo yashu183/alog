@@ -78,6 +78,9 @@ type SessionState struct {
 	// works in and the node its last turn created (or the head it started at).
 	Graph string `json:"graph,omitempty"`
 	Node  string `json:"node,omitempty"`
+	// Branch is the branch of Graph its turns extend (by id, since several
+	// branches can end at one node). Empty before its first turn there.
+	Branch string `json:"branch,omitempty"`
 }
 
 // Sessions returns every session's state, most recently active first.

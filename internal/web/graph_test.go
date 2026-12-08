@@ -226,3 +226,60 @@ func TestGraphSuggestions(t *testing.T) {
 		t.Fatalf("suggest without a model: %d", code)
 	}
 }
+
+// Explore from here: a new live branch and a chat bound to it. The head and
+// the chat already at the head stay; the new chat writes to its branch.
+func TestGraphExplore(t *testing.T) {
+	s, h, host := graphServer(t, nil)
+	ok := call{token: s.token}
+	sp, _ := brain.NewSpace(s.Home, "ideas")
+	g, _ := sp.NewGraph("pricing", "")
+	a, _ := sp.Add(g.ID, brain.Node{Title: "A", Summary: "marker-A"})
+	b, _ := sp.Add(g.ID, brain.Node{Parent: a.ID, Title: "B", Summary: "marker-B"})
+	k1, _ := sp.IssueKey(g.ID, b.ID, "test")
+	base := "/api/node/ideas/" + g.ID + "/"
+
+	code, body := send(t, h, host, base+b.ID+"/explore", map[string]string{"name": "agencies"}, ok)
+	if code != 200 || body["head"] != b.ID || body["prev_head"] != b.ID || body["branch"].(map[string]any)["name"] != "agencies" {
+		t.Fatalf("explore: %d %v", code, body)
+	}
+	if body["app"] != "desktop" || !strings.HasPrefix(body["link"].(string), "claude://claude.ai/new?q=") {
+		t.Fatalf("a Desktop graph explores in Claude Desktop: %v", body["link"])
+	}
+	seed := body["seed"].(string)
+	i := strings.Index(seed, "`ak")
+	kx := seed[i+1 : i+1+strings.Index(seed[i+1:], "`")]
+	x, err := sp.AddAs(g.ID, kx, brain.Node{Title: "X", Summary: "marker-X"})
+	if err != nil || x.Parent != b.ID {
+		t.Fatalf("the explored chat: %v", err)
+	}
+	m, err := sp.AddAs(g.ID, k1, brain.Node{Title: "M"})
+	if err != nil || m.Parent != b.ID {
+		t.Fatalf("the head's chat: %v", err)
+	}
+	_, body = get(t, h, host, "/api/graph/ideas/"+g.ID)
+	if body["graph"].(map[string]any)["head"] != m.ID {
+		t.Fatalf("head: %v", body["graph"])
+	}
+	lines := body["lines"].(map[string]any)
+	if lines[x.ID] != "live" || lines[m.ID] != "selected" {
+		t.Fatalf("lines: %v", lines)
+	}
+	// Unknown fields are refused, as everywhere.
+	if code, _ := send(t, h, host, base+b.ID+"/explore", map[string]string{"dir": "x"}, ok); code != http.StatusBadRequest {
+		t.Fatalf("unknown field: %d", code)
+	}
+
+	// A graph captured from Claude Code explores in a Claude Code session,
+	// whose seed carries the new branch's key for the hooks.
+	cg, _ := sp.NewGraph("captured", "")
+	c, _ := sp.Add(cg.ID, brain.Node{Title: "C"})
+	if _, err := sp.IssueKey(cg.ID, c.ID, "claude-code"); err != nil {
+		t.Fatal(err)
+	}
+	code, body = send(t, h, host, "/api/node/ideas/"+cg.ID+"/"+c.ID+"/explore", map[string]string{}, ok)
+	if code != 200 || body["app"] != "code" || !strings.HasPrefix(body["link"].(string), "claude://code/new?q=") ||
+		!strings.Contains(body["seed"].(string), "alog's hooks record each of your turns") {
+		t.Fatalf("captured explore: %d %v", code, body)
+	}
+}

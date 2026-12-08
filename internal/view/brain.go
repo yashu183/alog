@@ -96,6 +96,17 @@ func RenderNode(w io.Writer, n brain.Node, status string, opts Options) {
 		if d.Why != "" {
 			fmt.Fprintf(w, "%s %s\n", p.dim("why:"), d.Why)
 		}
+		switch {
+		case d.By == "user" && d.ProposedBy == "agent":
+			fmt.Fprintf(w, "%s the agent proposed it, you accepted: “%s”\n", p.dim("who:"), d.Accepted)
+		case d.By == "user":
+			fmt.Fprintf(w, "%s you decided\n", p.dim("who:"))
+		case d.By == "agent":
+			fmt.Fprintf(w, "%s the agent proposed (you haven't answered yet)\n", p.dim("who:"))
+		}
+		if d.Evidence != "" {
+			fmt.Fprintf(w, "%s “%s”\n", p.dim("from the conversation:"), d.Evidence)
+		}
 	}
 	if len(n.Questions) > 0 {
 		fmt.Fprintf(w, "\n%s\n", p.dim("open questions:"))

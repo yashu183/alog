@@ -330,6 +330,8 @@ A model can't be trusted to "ignore C", so isolation comes from what alog serves
    - **Every MCP read and write needs the key.**
      A write succeeds only if the key's node is the head, and then the key moves to the new node.
      A read is refused once the key's node is off the active path.
+     (On a graph with branch records, read "its branch's tip" and "its branch's line" for the head and the
+     active path: see "Branches".)
    - **Tools that open a new chat never return its key or seed** to the calling chat.
      So a chat still holding C in its history can neither write into D's branch nor read it.
    - If two chats start from the same node, the first to save wins, and the other is behind.
@@ -359,11 +361,22 @@ A context pack is what a new chat receives: Markdown built from the path, root f
   - `open_graph(space, graph)`: opens a new chat at the head
   - `context(key)`
   - `checkpoint(key, title, summary, open_questions?)`
-  - `decide(key, decision, rejected?, why?, title?)`
+  - `decide(key, decision, rejected?, why?, title?, revises?)`
   - `branch_from(key, node)`: only to a node the chat has seen; it opens a new chat there
-- **A node is created** when Claude checkpoints (the idea moved forward) or when you decide something.
-  - Decisions are explicit: `decide`, or a button in the UI.
+- **A node is created** when Claude checkpoints (the idea moved forward) or when something is newly decided.
+  - Decisions are explicit: `decide`, or a button in the UI. Options, questions and brainstorming go in a checkpoint.
+  - **A repeat isn't saved.** When `decide` repeats a *current* decision on the chat's path, no node is written.
+    The reply names the existing one. A repeat means at least two thirds of its words are in that decision's
+    title and choice, and so is every number and negation in it.
+  - **A revision links back.** `decide` with `revises` set to an earlier decision's id stores `"revises"` on the new node.
+    It must be a current decision on the chat's path. The earlier one stays, as history.
+    - In the context it shows "Replaced by #N", and the new one shows "Revises #M".
+    - "Current" means not revised by a later decision on the path, so going back to an old choice is a revision too.
+    - `revises` is an informational link: parents, the head, the active path and fingerprints work as before.
   - The local model can also *suggest* decisions from checkpoint summaries, which you confirm in the UI.
+    - It isn't asked when the chat recorded decisions since its previous checkpoint: the chat captures them itself.
+    - Suggestions that repeat a current decision are dropped. The title isn't given to the model.
+    - Project framing and sentences about earlier decisions aren't decisions.
 - **New chat from a node:** `alog open [node]` moves the head there and opens `claude://claude.ai/new?q=<seed>`.
   Desktop prefills the message, and you review it and send.
   - The seed is the context pack plus the chat key, when it fits in 12,000 characters.
@@ -417,6 +430,287 @@ A context pack is what a new chat receives: Markdown built from the path, root f
   - It's allowed only while the suggestion's checkpoint is on the active path: a suggestion read from an inactive branch would carry that branch's content into the active one.
   - **Dismiss** deletes it. Forgetting a node deletes the suggestions read from it.
 
+## Branches: competing decision paths (phases 1 and 2 built)
+
+Today a graph has one live line. Branches exist in the tree, but only the head's line can be written to:
+moving the head ("Continue from", "Make active", `branch_from`) makes every other line inactive and stops
+its chats. "Inactive" also can't tell a ruled-out idea from one that's only on hold. Named branches let
+several lines be explored at once, each in its own chats, until one is selected. The parent-node tree
+doesn't change: a branch is a name and a status on top of it.
+
+### Decisions already made
+
+- **Phased:** branch records and their lifecycle first, then parallel writes, then cross-branch comparison.
+- **Selection invents nothing.** Selecting a branch is recorded in the branch metadata, with a reason only
+  if you give one. No "Direction" decision is created.
+- **Chats stay isolated.** A chat sees only its own branch. Other branches' decisions reach it only when
+  explicitly asked for (phase 3), labelled as alternatives, never as current.
+- **No merge.** You select one branch and copy individual decisions from others, with their provenance.
+
+### The model
+
+- **Branch:** a named pointer to a tip node, with the node it forked from, a status and a history of
+  status changes. It owns no nodes. A node belongs to every branch whose tip it leads to.
+
+```
+A ── B ── C ── E        branch "agency"     (live)
+      └── D ── F        branch "freelancer" (selected: F is the head)
+```
+
+- **Statuses:**
+
+| Status | Meaning | Writes | Shown as |
+|---|---|---|---|
+| `selected` | the chosen direction. Exactly one per graph with nodes. Its tip is the head. | yes | solid, ◉ at the tip |
+| `live` | explored in parallel, still a candidate | yes, from its own chats | solid, named at the tip |
+| `parked` | on hold, not ruled out | refused | dashed |
+| `abandoned` | ruled out, with your reason if you gave one | refused | dashed and faded, reason at the tip |
+
+- **The head stays the selected branch's tip.** Everything that means "the graph's current state" keeps
+  meaning that: `alog context` without a key, suggestions, the Memory overview.
+- A node is **active** when any live or selected branch passes through it. (`IsActive` and the code-session
+  guard still mean the head's line: the project's files are the head's, so only that line can take code.)
+
+### Operations
+
+| Operation | What happens |
+|---|---|
+| **Explore an alternative from B** | Creates a `live` branch whose tip is B, and a chat bound to it. B may be any node: the head, another branch's tip, or a line nothing is on. The head doesn't move, and other branches keep their chats. (`alog branch explore`, "Explore from here" in the web view, the MCP `explore` tool.) |
+| **Select D's branch** | Its tip becomes the head. The previously selected branch becomes `live`, never abandoned by itself. An optional reason is recorded. |
+| **Park / abandon** | Status change, with an optional reason. Writes from its chats are refused from then on (see "Chats and lifecycle"). The selected branch can't be parked or abandoned: select another first. |
+| **Resume** | `parked` or `abandoned` back to `live`. Nothing is rewritten. |
+| **Continue from / Make active / `branch_from`** | Unchanged meaning: the head moves there, through a branch. If the node is the tip of exactly one branch (or of the selected one), that branch is selected. Otherwise a branch is created there and selected: none is guessed. The old selected line becomes `live`, so nothing is silently abandoned, but its chats are **retired**: they stop saving, as they always did. `branch_from` also retires the chat that called it, wherever it was. |
+| **Forget** | Still deletes the subtree. Branches whose tip is inside it are listed in the confirmation and deleted with it. A branch whose fork point is deleted goes too. |
+| **Copy a decision from another branch** | A new node on your branch, with provenance (below). Never a link. |
+
+### Chats and lifecycle
+
+- **A chat is bound to one branch, by id** (`bindings` in `branches.json`). The binding is authoritative:
+  several branches can end at one node, so a bound chat is never resolved by its tip.
+  - A write succeeds only if the chat's tip is its branch's tip, and the branch is `selected` or `live`.
+    Then the branch's tip moves, and the head too if the branch is selected. No other branch moves.
+  - `ErrBehind` keeps its meaning: someone else moved your branch.
+  - A binding naming no branch (dropped, or a bad value) is refused (`ErrBranchGone`, also `ErrBehind`).
+    It never falls back to the tip.
+- **Who gets a binding:**
+  - `explore`: the new chat, bound to the new branch, written to `branches.json` before the key exists.
+  - A key issued on a graph with records (`open_graph`, Continue here, `branch_from`, `alog open`): the branch
+    ending at its node, when that is the only one or the selected one. Otherwise it stays unbound.
+  - Recording a graph's branches for the first time binds the chats at the head to the selected branch.
+  - An unbound chat that writes is bound to the branch it wrote to.
+- **Unbound chats keep today's rule:** they write only at the selected branch's tip. They are chats from
+  before bindings, or from graphs without records. So a line left behind never starts taking writes from its
+  old chats because it was resumed.
+- **Graphs without records don't change at all:** the head rule, no `branches.json`, no bindings.
+- **Parked or abandoned:** writes and reads are refused with a clear error ("this branch is parked: resume it
+  to keep saving"). The keys are kept, not deleted. Capture sessions stop saving, as they do on `ErrBehind`
+  (and stay stopped: a capture session that stopped doesn't restart).
+  - Writes don't resume a branch by themselves. Capture runs in the background, so an old session would
+    otherwise bring back a branch you parked without you knowing.
+- **Resumed:** its bound chats can write again if their tip is still the branch's tip. A chat that's behind stays behind.
+- **Selected:** nothing changes for chats. Selection is about the head, not about who can write. The chats of
+  the branch selected before keep writing to it, now `live`, without moving the head.
+- **Retired** chats (`retired_chats` in `branches.json`) never write or read again: Continue from, Make active
+  and `branch_from` retire the chats they leave, so those keep today's "this chat stops saving".
+- **Confirmed suggestions** go on the selected branch, and move only its chats (bound to it, or unbound at
+  the head). A chat explored from the same node stays on its own branch.
+- **Code turns** are bound to a branch too, by id, in the session record (`branch` in the session's state).
+  - A session's first turn binds it to the selected branch. A session from before bindings binds to the
+    selected branch while its node is on the head's line, else to the one branch ending at its node.
+    Several unselected branches ending there means none is guessed.
+  - A turn extends the session's branch while the session's node is on its line, **whatever its status**:
+    the turn happened, and the code history of a parked or abandoned branch is kept with it. The status,
+    reason and history don't change: a turn never resumes a branch. The head moves only for the selected branch.
+  - This doesn't get around a closed branch: code turns only ever write code nodes, never decisions, and
+    the branch's decision chats are still refused.
+  - A session whose branch is gone, or whose node is off its branch's line, has its turn recorded under its
+    node on no branch. The head stays.
+  - The prompt guard still blocks any session off the head's line, since the files on disk are the head's.
+    For a bound session it says why: its branch is parked, abandoned or gone.
+  - A project's code session can't be started on an explored branch yet: Explore there opens a Claude Desktop chat.
+- **Captured Claude Code graphs** (a chat key issued to `claude-code`) explore in a Claude Code session:
+  - The link is `claude://code/new?q=<seed>`, with `&folder=` the session's folder when it still exists
+    (a scratch workspace is removed with its session, so then no folder).
+  - The seed carries the new branch's chat key and asks Claude not to save with alog's tools.
+  - The capture hook adopts a known chat key from a session's first prompt (`chat key is `ak…``), so the
+    session saves on that chat's branch in the same graph and never starts a graph of its own. An unknown key
+    is ignored. This also covers any alog seed pasted into Claude Code.
+  - A turn where Claude called `checkpoint`, `decide` or `new_graph` itself isn't captured again: it is
+    already in the graph. Before this, the hook made a second graph ("… (5)") from the same turn.
+
+### Confirmations never leak between branches
+
+Confirming or accepting a decision currently edits the node in place (`accepted`, and `by` from agent to
+you). On a node shared by two branches, that would leak: accepting Claude's proposal B while exploring
+"agency" would make B yours on "freelancer" too. It's even possible today: confirm B on D's line, then make C
+active.
+
+- **A confirmation is a fact anchored on the node written in the same turn.** It records the node it
+  confirms, your sentence, and whether it accepted an agent proposal.
+- **It applies to a path only if the path contains its anchor.** This is the rule `revises` already
+  follows, so it's correct for every fork, including forks made after the confirmation.
+- **No anchor-only nodes in phase 1.** Every confirmation comes from capture, which always writes the turn's
+  checkpoint first and anchors on it. No tool confirms without writing a node today.
+  - If one is added later, it writes a `note` node as the anchor. `CurrentDecisions` keeps only `decision`
+    nodes, so an anchor can never become a current decision, and it carries no choice of its own.
+  - Anchoring on the chat's tip would leak, since that tip can be shared.
+- **Current decisions on a path** are its current decisions with the confirmations of that path applied,
+  in order. Nodes on disk are never edited by a confirmation again.
+- **Confirmations live in `branches.json`, not in node files.** An older alog rewriting a node would
+  otherwise drop them (see "Older alog binaries"). They're written there on graphs without branch records
+  too: confirmations and copies alone don't make a graph "recorded".
+- **`Path` applies them**, so context packs, current decisions, capture's repeat checks and the selected
+  path in the web view all see them. The web view shows a node with the selected path's confirmations;
+  a node off it is shown as its file holds it.
+- **Forgetting the anchor or the decision deletes the confirmation**, since it holds your sentence.
+- Confirmations already made in place stay as they are. They were made on graphs with one line.
+
+### Replacements and provenance
+
+- **`revises` can't cross branches.** On every write, the node it names must be an ancestor of the new node.
+  Otherwise the write is refused. This is checked in `brain`, not only by callers.
+- **Copies keep their provenance**, as a reference, not a relationship:
+  - the source graph, branch and node id, and when it was copied,
+  - kept in the branch metadata, and shown on the copy and on the original ("copied to agency").
+- **A provenance reference never makes anything current or not current**, and survives the source being forgotten.
+- `copied_from` on the node keeps a readable label ("Freelancer SaaS › freelancer"), which older binaries show.
+- A copy starts with no `revises` and no confirmations. (`Copy` already dropped `revises`, through `Add`.
+  The design said otherwise. Phase 1 adds the ancestor check in `brain` for every write.)
+- Phase 1 records provenance on the copy's graph only. "Copied to …" on the original is not shown yet.
+
+### Current decisions
+
+- **For a chat:** its branch's path, with the path's confirmations applied. Nothing from other branches.
+- **For the graph:** the selected branch, as today.
+- **Across branches (phase 3):** for each topic, each live branch's current decision, compared with
+  `SameDecision`: the same everywhere, different, or only on one branch.
+  - It feeds a compare view in the UI.
+  - It reaches a chat only on an explicit request (`context` with `alternatives`, `alog context --alternatives`),
+    in a section marked "being explored on other branches, not current here".
+
+### Storage
+
+Nothing existing is migrated. One file is added, and one field is added to `graph.json`.
+
+- **`graphs/<id>/branches.json`** holds:
+  - the branches (id, name, tip, fork node, status, reason, status history),
+  - the chat bindings (chat key → branch id) and the retired chat keys,
+  - the chat move a write still has to make (`pending_chats`, with the branch that moved),
+  - the confirmations and copy provenance,
+  - `seq` (a counter raised on every change) and `head` (the head it last set).
+
+  Older binaries never read or write it.
+- **`graph.json` gets `branch_seq`:** the `seq` of the change that last wrote it.
+  - An older alog rewrites `graph.json` without it, which is exactly how its changes are noticed.
+- **Node files and `chats.json` don't change.** Branch metadata stays out of files older binaries rewrite,
+  since they drop fields they don't know.
+- **A graph without branch records** gets its branches worked out when it's read, and nothing is written:
+  - the head's line is `selected`, named "main",
+  - every other line is `abandoned` with no reason, named after its first node,
+  - a worked-out branch's id comes from its first node, so it stays the same as the line grows,
+  - records are written on the first branch command (`alog branch new|select|park|abandon|resume`).
+  - Until then everything works exactly as before: Make active, Continue from, `branch_from` and capture only
+    move the head. Lines left behind are shown as abandoned with no reason, as the old "inactive".
+- **On a graph with records**, Make active, Continue from, `branch_from` and rewind go through branches.
+  The line left behind becomes `live`.
+- **A format marker** (`<space>/format`, holding `2`) is written when a space first gets branch records.
+  An alog that finds a higher number refuses to open the space. It can't protect against binaries already
+  installed.
+
+### Consistency
+
+- **Every branch change runs under the space lock**, as every write does now. Each check ("is this chat at
+  its branch's tip?") and the write happen under it, so concurrent writers to the same or different
+  branches can't interleave.
+- **Write order for adding a node to a branch:**
+  1. the node file (a crash here leaves an unreachable node, as now: harmless)
+  2. `branches.json` with the new tip, `seq + 1` and the head it means to set (the decision point)
+  3. `graph.json` with that head and `branch_seq = seq + 1`
+  4. `chats.json` with the chat's tip
+- **Reading checks `graph.json` against `branches.json`:**
+
+| What it finds | Cause | What happens |
+|---|---|---|
+| same `seq`, same head | normal | nothing |
+| `branch_seq` one behind, `branches.json` records the head it meant to set | this alog stopped between steps 2 and 3 | finish the change (set the head and `branch_seq`) and log it |
+| chat tip one node behind its branch tip, that node being the chat's own | stopped between steps 2 and 4 | `branches.json` records the chat move still to make (`pending_chats`: key, from, to, seq). The next write from that chat, and only that chat, finishes it if nothing changed since |
+| `branch_seq` missing, head unchanged | an older alog rewrote `graph.json` (a rename) | write `branch_seq` back and log it (the outcome is the same if it was an interrupted change that didn't move the head) |
+| `branch_seq` missing, head changed | an older alog moved the head or added nodes | **needs review** (below) |
+| a branch tip or fork node no longer exists | an older alog forgot nodes | **needs review** |
+
+- **Needs review: nothing is guessed.**
+  - The Memory tab and `alog branch` show what differs, for example: the head the branches say, the head
+    graph.json says, and the nodes in between.
+  - The Memory tab shows a banner with the problems. `alog branch review` shows them with the choices.
+  - **The head first**, with one of:
+    - `alog branch resolve --keep-branches`: the head goes back where the branches say. The line graph.json's
+      head was on is recorded as a `parked` branch, with no reason, so both histories stay visible.
+      Refused if the branches' head was itself forgotten.
+    - `alog branch resolve --adopt-head`: graph.json's head becomes the selected branch's tip: a branch ending
+      there, else the recorded branch it extends (the old binary added nodes after its tip), else a new branch.
+      The branch selected before becomes `live`.
+  - **Then each missing tip:** `alog branch resolve --repoint <branch> <node>` or `--drop <branch>` (the selected
+    branch can only be repointed). Refused while the head is unresolved, so fixing a tip never moves the head silently.
+  - **No resolution deletes or edits a node.**
+  - Until it's resolved, every write that could move the head is refused: chat and CLI writes, suggestions,
+    copies, Make active, Continue from, and branch changes. Reads keep working.
+  - **Code turns are still kept** during review: the turn happened, so its node is written off the head,
+    and the head waits for you.
+  - Even adding nodes at the head is reviewed, not fast-forwarded: in that state you see the old binary's
+    nodes before they join a branch.
+  - Writes to live branches are refused during review too: every chat write checks the graph first.
+
+### Older alog binaries
+
+An older binary can't be told to stop. It ignores `branches.json`, and the design keeps what it can do safe
+and visible:
+
+- It sees only the head's line as active. Every other branch, live or parked, looks inactive to it.
+- **It can write only through chats whose tip is the head** (its own `ErrBehind` check). Chats on other branches stay refused.
+- **What it changes is found and reviewed, never reconciled by itself:**
+  - moving the head or adding at the head (`branch_seq` is gone),
+  - forgetting nodes (a branch's tip or fork point is missing).
+- **What it rewrites loses nothing:** confirmations, bindings and provenance aren't in the files it rewrites.
+- **Its views under-claim:** confirmations made by the new binary aren't shown, so an accepted proposal looks
+  like the agent's proposal. Nothing is shown as yours that wasn't.
+
+### Phases
+
+1. **Branch records and lifecycle.**
+   - `branches.json`, `branch_seq` and the format marker.
+   - Branches worked out for existing graphs.
+   - Select, park, abandon and resume, with optional reasons.
+   - Continue from / Make active through branches. Forget with branches.
+   - Anchored confirmations, `revises` kept on one path, copy provenance (and the `Copy` fix).
+   - The consistency checks and needs-review.
+   - `alog branch list|new|select|park|abandon|resume`, branch names and statuses on the canvas.
+   - Writes still go only to the selected branch.
+2. **Independent chat bindings and parallel writes (built).**
+   - Bindings in `branches.json`, writes to any live branch, the head moving only for the selected one.
+   - Capture sessions and code sessions bound to their branch.
+   - `branch_from` unchanged. A separate `explore` (MCP tool, `alog branch explore`, "Explore from here" in the
+     web view) opens a chat on a new branch and keeps the current one.
+   - No MCP tool lists branches: branch names come from node titles on other lines, which a chat must not
+     see until phase 3's opt-in.
+3. **Comparison.**
+   - The compare view.
+   - Opt-in alternatives in `alog context` and the MCP `context` tool.
+
+### How each phase is tested
+
+- **Leaks:** confirm a shared ancestor on one branch, then check every other branch's current decisions,
+  including a branch forked later from before the confirmation.
+- **Concurrency:** two processes writing to the same branch (one wins, the other is behind) and to different
+  branches (both succeed, the head moves only for the selected one).
+- **Interruption:** stop after each write step, read again, and check the recovery in the table above.
+- **Older binaries:** rewrite `graph.json`, `chats.json` and node files the way the old structs do (unknown
+  fields dropped, head moved, nodes forgotten), then check needs-review and that nothing is lost.
+- **`revises` and provenance:** a `revises` across branches is refused. A copy keeps its provenance and starts
+  with no `revises`.
+- **Lifecycle:** parked or abandoned branches refuse writes. A resumed branch accepts them again from chats
+  at its tip. Selection never changes another branch's status, except selected → live.
+- **Existing graphs:** linear graphs behave exactly as now. The Demo graph shows D selected and C abandoned with no reason.
+
 ## Known limits (v0)
 
 - **Two agents editing the same folder at once.** Per-turn snapshots can't separate them. Per-tool snapshots will fix this.
@@ -439,3 +733,6 @@ A context pack is what a new chat receives: Markdown built from the path, root f
 10. ✅ **Claude Desktop:** MCP tools with chat keys (`spaces`, `new_graph`, `open_graph`, `context`, `checkpoint`, `decide`, `branch_from`), `alog install claude-desktop`, and `claude://` links to start a new chat from a node
 11. ✅ **Graph UI:** the Memory tab with the tree, What it remembers, Continue / Make active / Edit / Forget, token-protected writes, and suggested decisions from the local model to confirm
 12. ✅ **Code as a graph:** rewind moves the head and the next turn branches from it, inactive code branches, true forget in the shadow repo (subtree, notes rewritten, events scrubbed, gc), and the Claude Code prompt guard
+13. ✅ **Branches, phase 1:** branch records with selected, live, parked and abandoned states, selection with an optional reason, anchored confirmations, `revises` kept on one path, copy provenance, consistency checks and needs-review
+14. ✅ **Branches, phase 2:** chats bound to branches by id, parallel writes to live branches, `explore` (MCP, CLI, web), capture and code sessions on their branch
+15. **Branches, phase 3:** cross-branch comparison, and opt-in alternatives in a chat's context

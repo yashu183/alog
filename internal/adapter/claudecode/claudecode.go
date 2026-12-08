@@ -209,3 +209,97 @@ func TurnText(path string, start, end time.Time) string {
 	}
 	return strings.Join(parts, "\n\n")
 }
+
+// Turn is one exchange in a Claude Code transcript: what the user sent, and
+// everything the agent wrote until the next prompt.
+type Turn struct {
+	Prompt    string
+	Reply     string   // the agent's text, oldest first
+	Reasoning string   // its readable thinking, when the transcript has any
+	Tools     []string // names of the tools it called, in order
+	Start     time.Time
+}
+
+// Turns reads the main conversation (no subagents) of a Claude Code
+// transcript as turns. Tool results and meta messages aren't prompts. Any
+// problem reading yields what was read so far.
+func Turns(path string) []Turn {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	type block struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Thinking string `json:"thinking"`
+		Name     string `json:"name"`
+	}
+	type line struct {
+		Type        string    `json:"type"`
+		IsSidechain bool      `json:"isSidechain"`
+		IsMeta      bool      `json:"isMeta"`
+		Timestamp   time.Time `json:"timestamp"`
+		Message     struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	var turns []Turn
+	var reply, reasoning []string
+	flush := func() {
+		if len(turns) > 0 {
+			turns[len(turns)-1].Reply = strings.Join(reply, "\n\n")
+			turns[len(turns)-1].Reasoning = strings.Join(reasoning, "\n\n")
+		}
+		reply, reasoning = nil, nil
+	}
+	r := bufio.NewReader(f)
+	for {
+		raw, err := r.ReadBytes('\n')
+		var l line
+		if len(raw) > 0 && json.Unmarshal(raw, &l) == nil && !l.IsSidechain && !l.IsMeta {
+			var text string
+			var blocks []block
+			if json.Unmarshal(l.Message.Content, &text) != nil {
+				_ = json.Unmarshal(l.Message.Content, &blocks)
+			}
+			switch l.Type {
+			case "user":
+				var parts []string
+				if text != "" {
+					parts = append(parts, text)
+				}
+				isPrompt := text != ""
+				for _, b := range blocks {
+					if b.Type == "text" {
+						parts = append(parts, b.Text)
+						isPrompt = true
+					} else if b.Type == "tool_result" {
+						isPrompt = false
+						break
+					}
+				}
+				if isPrompt {
+					flush()
+					turns = append(turns, Turn{Prompt: strings.Join(parts, "\n"), Start: l.Timestamp})
+				}
+			case "assistant":
+				for _, b := range blocks {
+					switch {
+					case b.Type == "text" && strings.TrimSpace(b.Text) != "":
+						reply = append(reply, strings.TrimSpace(b.Text))
+					case b.Type == "thinking" && strings.TrimSpace(b.Thinking) != "":
+						reasoning = append(reasoning, strings.TrimSpace(b.Thinking))
+					case b.Type == "tool_use" && b.Name != "" && len(turns) > 0:
+						turns[len(turns)-1].Tools = append(turns[len(turns)-1].Tools, b.Name)
+					}
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	flush()
+	return turns
+}

@@ -36,7 +36,10 @@ type Tool struct {
 type Server struct {
 	Version      string
 	Instructions string
-	Tools        []Tool
+	// InstructionsFor, when set, gives the instructions for a client by name
+	// ("claude-code", "claude-ai", …) in place of Instructions.
+	InstructionsFor func(client string) string
+	Tools           []Tool
 }
 
 const toolDescription = `Record a decision you made while working, so the user can later see why the code is the way it is (shown next to the code change in alog's history).
@@ -153,6 +156,13 @@ func (srv Server) Serve(r io.Reader, w io.Writer) error {
 	return sc.Err()
 }
 
+func (srv Server) instructions(client string) string {
+	if srv.InstructionsFor != nil {
+		return srv.InstructionsFor(client)
+	}
+	return srv.Instructions
+}
+
 func (srv Server) handle(req request, client string) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
@@ -168,7 +178,7 @@ func (srv Server) handle(req request, client string) (any, *rpcError) {
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "alog", "version": srv.Version},
-			"instructions":    srv.Instructions,
+			"instructions":    srv.instructions(client),
 		}, nil
 	case "ping":
 		return map[string]any{}, nil

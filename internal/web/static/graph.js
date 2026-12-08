@@ -9,6 +9,7 @@ const enc = encodeURIComponent;
 // g: where the tab is and what it last loaded.
 // keepFlash carries a message across the navigation that follows an action.
 const g = { space: "", graph: "", node: "", data: null, seen: "", busy: false, flash: null, keepFlash: false };
+let lastSpaces = { spaces: [] }, lastSpacesSeen = ""; // what the graph list last showed
 
 const graphPath = (space, graph, node) => "#/g/" + [space, graph, node].filter(Boolean).map(enc).join("/");
 const nodeAPI = (id, action) => `/api/node/${enc(g.space)}/${enc(g.graph)}/${enc(id)}${action ? "/" + action : ""}`;
@@ -20,6 +21,30 @@ function statusOf(id) {
   if (!g.data) return "inactive";
   if (id === g.data.graph.head) return "head";
   return g.data.active.includes(id) ? "active" : "inactive";
+}
+
+// lineOf is the status of the best branch through a node: selected, live,
+// parked or abandoned.
+function lineOf(id) {
+  return (g.data && g.data.lines && g.data.lines[id]) || "abandoned";
+}
+const offLine = (id) => ["parked", "abandoned"].includes(lineOf(id));
+// tipsAt lists the branches ending at a node.
+function tipsAt(id) {
+  const b = g.data && g.data.branches;
+  return ((b && b.branches) || []).filter((x) => x.tip === id);
+}
+function tipTag(b) {
+  return el("span", { class: `gtip gtip-${b.status}`, title: `branch “${b.name}”: ${b.status}${b.reason ? " — " + b.reason : ""}${b.implicit ? " (worked out from the tree)" : ""}` },
+    `⎇ ${b.name} · ${b.status}`);
+}
+function reviewBanner(d) {
+  const r = d.branches && d.branches.review;
+  if (!r) return null;
+  return el("div", { class: "banner" },
+    el("strong", {}, "This graph needs review. "), "Saving to it is refused until it's resolved, and no node is deleted either way.",
+    el("ul", {}, ...r.problems.map((p) => el("li", {}, p))),
+    "Run ", el("code", {}, "alog branch review"), " to see the choices.");
 }
 
 function button(label, onClick, cls = "") {
@@ -44,7 +69,7 @@ async function graphRoute(raw) {
   g.keepFlash = false;
   g.space = space; g.graph = graph; g.node = node;
   selected = "";
-  if (!space || !graph) return showSpaces();
+  if (!space || !graph) { graphLeave(); return showSpaces(); }
   try { await loadGraph(); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); timeline.replaceChildren(backLink()); return; }
   renderTree();
@@ -87,16 +112,21 @@ async function showSpaces(quiet) {
   try { data = await api("/api/spaces"); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
   document.title = "alog · memory";
+  const seen = JSON.stringify(data);
+  if (quiet && seen === lastSpacesSeen) return; // nothing changed: keep an open menu open
+  lastSpaces = data; lastSpacesSeen = seen;
   const rows = [];
   for (const sp of data.spaces) {
     rows.push(el("div", { class: "day gspace" }, sp.name, el("span", { class: "muted" }, sp.kind === "repo" ? " · this repo" : ""),
-      el("a", { class: "gadd", href: "#", title: `New graph in ${sp.name}`, "data-space": sp.ref }, "+ graph")));
+      el("a", { class: "gadd", href: "#", title: `New graph in ${sp.name}`, "data-space": sp.ref }, "+ graph"), spaceMenu(sp)));
     if (!sp.graphs.length) rows.push(el("div", { class: "empty small" }, "No graphs yet."));
     for (const gr of sp.graphs) {
-      rows.push(el("a", { class: "item", href: graphPath(sp.ref, gr.id) },
-        el("div", { class: "top" }, el("span", { class: "icon" }, "◇"), el("span", { class: "n" }, gr.name),
-          el("span", { class: "time" }, plural(gr.nodes, "node", "nodes"))),
-        gr.branch && el("div", { class: "prompt" }, `follows git branch ${gr.branch}`)));
+      rows.push(el("div", { class: "grow" },
+        el("a", { class: "item", href: graphPath(sp.ref, gr.id) },
+          el("div", { class: "top" }, el("span", { class: "icon" }, "◇"), el("span", { class: "n" }, gr.name),
+            el("span", { class: "time" }, plural(gr.nodes, "node", "nodes"))),
+          gr.branch && el("div", { class: "prompt" }, `follows git branch ${gr.branch}`)),
+        graphMenu(sp, gr)));
     }
   }
   if (!data.spaces.length) rows.push(el("div", { class: "empty" }, "No memory yet."));
@@ -107,9 +137,75 @@ async function showSpaces(quiet) {
   if (!quiet) spacesWelcome(data);
 }
 
+// rowMenu is a ⋯ button with a small menu. items: [{label, danger, run}].
+function rowMenu(name, items, cls = "") {
+  const buttons = items.map((it) => el("button", { type: "button", class: it.danger ? "danger" : "", role: "menuitem" }, it.label));
+  const pop = el("div", { class: "gpop", role: "menu", hidden: "" }, ...buttons);
+  const open = el("button", { type: "button", class: "gmenu", title: `More for ${name}`, "aria-label": `More for ${name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, "⋯");
+  const close = () => { pop.hidden = true; open.setAttribute("aria-expanded", "false"); document.removeEventListener("click", outside, true); document.removeEventListener("keydown", esc); };
+  const outside = (ev) => { if (!pop.contains(ev.target) && ev.target !== open) close(); };
+  const esc = (ev) => { if (ev.key === "Escape") { close(); open.focus(); } };
+  open.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    if (!pop.hidden) return close();
+    for (const p of timeline.querySelectorAll(".gpop:not([hidden])")) p.hidden = true;
+    pop.hidden = false;
+    open.setAttribute("aria-expanded", "true");
+    document.addEventListener("click", outside, true);
+    document.addEventListener("keydown", esc);
+    buttons[0].focus();
+  });
+  buttons.forEach((b, i) => b.addEventListener("click", () => { close(); items[i].run(); }));
+  return el("div", { class: "gmenu-wrap " + cls }, open, pop);
+}
+
+// graphMenu is the ⋯ menu at the end of a graph's row in the list.
+function graphMenu(sp, gr) {
+  return rowMenu(gr.name, [{ label: "Delete graph", danger: true,
+    run: () => forgetGraph({ space: sp.ref, graph: gr.id, name: gr.name, nodes: gr.nodes, back: () => spacesWelcome(lastSpaces) }) }]);
+}
+
+// spaceMenu is the ⋯ menu on a space's header.
+function spaceMenu(sp) {
+  return rowMenu(sp.name, [{ label: "Delete space", danger: true, run: () => forgetSpace(sp) }], "inline");
+}
+
+// forgetSpace asks for the space's name, then deletes it with all its graphs.
+function forgetSpace(sp) {
+  g.busy = true;
+  const name = sp.name;
+  const nodes = sp.graphs.reduce((n, gr) => n + gr.nodes, 0);
+  const input = el("input", { type: "text", autocomplete: "off", placeholder: name, "aria-label": "Type the space's name to confirm" });
+  const go = el("button", { type: "submit", class: "btn danger", disabled: "" }, "Delete the whole space");
+  input.addEventListener("input", () => { go.disabled = input.value !== name; });
+  const err = el("div", { class: "error", hidden: "" });
+  const what = sp.graphs.length === 0 ? "This deletes the empty space."
+    : `This deletes its ${plural(sp.graphs.length, "graph", "graphs")} (${plural(nodes, "node", "nodes")}), their suggestions and every chat key.`;
+  const f = el("form", { class: "gform danger-box" },
+    el("h1", {}, `Delete the space “${name}”?`),
+    el("p", {}, `${what} Nothing can come back. Type the space's name to confirm.`),
+    sp.kind === "repo" && sp.graphs.length > 0 && el("p", { class: "muted small" }, "This repo's space holds code history: delete its graphs one by one first, so their code snapshots are forgotten too."),
+    input, err,
+    el("div", { class: "gactions" }, go, button("Cancel", () => { g.busy = false; spacesWelcome(lastSpaces); })));
+  f.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (go.disabled) return;
+    go.disabled = true;
+    try {
+      await post(`/api/space/${enc(sp.ref)}/forget`, { name: input.value });
+      g.busy = false;
+      g.flash = null;
+      await showSpaces();
+      showFlash({ ok: `Deleted the space “${name}”.` });
+    } catch (e) { err.hidden = false; err.textContent = e.message; go.disabled = false; }
+  });
+  detail.replaceChildren(f);
+  input.focus();
+}
+
 function spacesWelcome(data) {
   g.busy = false;
-  detail.replaceChildren(el("div", { class: "welcome" },
+  detail.replaceChildren(g.flash ? flashView() : "", el("div", { class: "welcome" },
     el("h1", {}, "What your agents remember"),
     el("p", {}, "A space is a topic (or this repo). Each graph in it is one idea or feature: a tree of checkpoints and decisions. ",
       "The active path, from the root to the head, is all a chat is given. Other branches stay out of it."),
@@ -145,6 +241,7 @@ function newGraphForm(space) {
 // ---------- the tree ----------
 
 function renderTree() {
+  if (gc.drag) return; // a card or the canvas is being dragged: the next refresh redraws
   const d = g.data;
   const kids = {};
   for (const n of d.nodes) (kids[n.parent || ""] = kids[n.parent || ""] || []).push(n);
@@ -153,10 +250,14 @@ function renderTree() {
 
   const row = (n) => {
     const st = statusOf(n.id);
-    return el("a", { class: `gnode ${st}${n.id === g.node ? " sel" : ""}`, href: graphPath(g.space, g.graph, n.id), "data-id": n.id },
+    const by = n.decision && byOf(n.decision);
+    return el("a", { class: `gnode ${st}${n.kind === "decision" ? " gdec" : ""}${n.id === g.node ? " sel" : ""}`, href: graphPath(g.space, g.graph, n.id), "data-id": n.id },
       el("span", { class: "mark", title: st === "head" ? "head" : st === "active" ? "on the active path" : "inactive" }, MARK[st]),
       el("span", { class: "kind k-" + n.kind, title: kindName(n.kind) }, kindIcon(n.kind)),
       el("span", { class: "t" }, n.title),
+      by && el("span", { class: "badge by-" + by[2], title: by[1] }, by[0]),
+      ...tipsAt(n.id).map(tipTag),
+      revisedIn(n) && el("span", { class: "badge inf", title: "a later decision replaced this one" }, "replaced"),
       sugg[n.id] && el("span", { class: "badge dec", title: "decisions the local model suggests" }, `${sugg[n.id]} suggested`),
       el("span", { class: "time", title: fullFmt.format(new Date(n.created)) }, timeFmt.format(new Date(n.created))));
   };
@@ -166,21 +267,98 @@ function renderTree() {
     const next = kids[n.id] || [];
     if (next.length === 1) return chain(next[0], box);
     for (const k of next) {
-      const b = el("div", { class: "gbranch" + (statusOf(k.id) === "inactive" ? " off" : "") });
+      const b = el("div", { class: "gbranch" + (offLine(k.id) ? " off" : "") });
       box.append(b);
       chain(k, b);
     }
   };
-  const tree = el("div", { class: "gtree" });
-  for (const r of kids[""] || []) chain(r, tree);
-  timeline.replaceChildren(
-    el("div", { class: "ghead" }, backLink(),
+  const view = d.nodes.length ? gview : "list";
+  const head = el("div", { class: "ghead" },
+    el("div", { class: "ghead-text" }, backLink(),
       el("div", { class: "gname" }, el("a", { href: graphPath(g.space, g.graph) }, d.graph.name)),
       el("div", { class: "muted small" }, `${d.space.name} · ${plural(d.nodes.length, "node", "nodes")}`),
-      d.nodes.length > 0 && el("div", { class: "legend" }, "◉ head  ● active path  ○ inactive")),
-    d.nodes.length ? tree : el("div", { class: "empty" }, "Empty: the first checkpoint starts it."));
-  const cur = timeline.querySelector(".gnode.sel");
-  if (cur) cur.scrollIntoView({ block: "nearest" });
+      d.nodes.length > 0 && el("div", { class: "legend" }, "◉ head  ● selected path  ○ other lines  ⎇ branch: solid live, dashed parked or abandoned"),
+      reviewBanner(d)),
+    d.nodes.length > 0 && viewSwitch());
+  setGraphView(view);
+  if (view === "list") {
+    const tree = el("div", { class: "gtree" });
+    for (const r of kids[""] || []) chain(r, tree);
+    timeline.replaceChildren(head, d.nodes.length ? tree : el("div", { class: "empty" }, "Empty: the first checkpoint starts it."));
+    placeDetail(null);
+    const cur = timeline.querySelector(".gnode.sel");
+    if (cur) cur.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const box = el("div", { class: "gcanvas-box" });
+  timeline.replaceChildren(head, box);
+  const canvas = renderCanvas(box, view === "split" ? "LR" : "TB");
+  placeDetail(view === "full" ? canvas : null);
+}
+
+// ---------- the view switch: graph beside the details, full-page graph, or list ----------
+
+const GVIEWS = [
+  ["split", "Split", "The graph, with the details beside it"],
+  ["full", "Full", "The graph across the page, details floating on top"],
+  ["list", "List", "An indented list"],
+];
+let gview = (() => { try { return localStorage.getItem("alog.gview") || "split"; } catch { return "split"; } })();
+if (!GVIEWS.some(([v]) => v === gview)) gview = "split";
+
+function viewSwitch() {
+  return el("nav", { class: "tabs gviews", "aria-label": "Graph layout" }, GVIEWS.map(([v, label, title]) => {
+    const a = el("a", { href: "#", class: v === gview ? "on" : "", title, "aria-pressed": String(v === gview) }, label);
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      if (v === gview) return;
+      gview = v;
+      try { localStorage.setItem("alog.gview", v); } catch { /* storage off */ }
+      document.body.classList.remove("gv-closed");
+      renderTree();
+    });
+    return a;
+  }));
+}
+
+// setGraphView marks the page with the layout in use, so the CSS can lay it out.
+function setGraphView(view) {
+  for (const [v] of GVIEWS) document.body.classList.toggle("gv-" + v, v === view);
+}
+
+// placeDetail puts the details pane where the layout wants it: floating in
+// the canvas (full), or back in the page beside the timeline.
+const mainEl = document.querySelector("main");
+const detailClose = el("button", { type: "button", class: "icon-btn gdclose", title: "Hide the details", "aria-label": "Hide the details" }, "✕");
+detailClose.addEventListener("click", () => {
+  const closed = document.body.classList.toggle("gv-closed");
+  detailClose.textContent = closed ? "Details" : "✕";
+  detailClose.title = closed ? "Show the details" : "Hide the details";
+});
+function placeDetail(canvas) {
+  if (canvas) {
+    canvas.append(detail, detailClose);
+    const closed = document.body.classList.contains("gv-closed");
+    detailClose.textContent = closed ? "Details" : "✕";
+  } else if (detail.parentNode !== mainEl) {
+    detailClose.remove();
+    mainEl.append(detail);
+  }
+}
+
+// graphLeave puts the page back as the other views expect it.
+function graphLeave() {
+  setGraphView("");
+  document.body.classList.remove("gv-closed");
+  placeDetail(null);
+}
+
+// followsLine names the node this one follows, with a link to it.
+function followsLine(n) {
+  const p = n.parent && g.data && g.data.nodes.find((x) => x.id === n.parent);
+  if (!n.parent) return el("div", { class: "follows muted" }, "Start of the graph");
+  return el("div", { class: "follows muted" }, "Follows ",
+    p ? el("a", { href: graphPath(g.space, g.graph, p.id) }, `${kindIcon(p.kind)} ${p.title}`) : n.parent);
 }
 
 // ---------- graph overview ----------
@@ -228,14 +406,16 @@ async function showNode(id, quiet) {
       el("div", {},
         el("div", { class: "head" }, el("h1", {}, `${kindIcon(n.kind)} ${n.title}`), el("span", { class: "pill " + (st === "inactive" ? "" : "ok") }, st === "head" ? "head" : st === "active" ? "active path" : "inactive")),
         el("div", { class: "meta-line muted" }, meta.join(" · ")),
-        el("div", { class: "hash" }, n.id)),
+        el("div", { class: "hash" }, n.id),
+        followsLine(n)),
       el("span", { class: "actions" }, copyButton(() => nodeMarkdown(n), "Copy as Markdown"))),
     st === "inactive" && el("div", { class: "banner" },
-      "Not on the active path. No chat can read it now. Continue here (a new chat) or Make active to bring it back."),
+      "Not on the active path. Only chats on a live branch through it can read it. Continue here (a new chat), Make active, or Explore from here (a new branch, leaving the head where it is)."),
     flashView(),
     el("div", { class: "gactions" },
       (n.kind !== "code" || st === "head") && button("Continue here", () => openChat(nodeAPI(n.id, "continue")), "primary"),
       n.kind === "code" && st !== "head" && button("Continue here…", () => restoreStep(n, data.restore, true), "primary"),
+      button("Explore from here", () => openChat(nodeAPI(n.id, "explore"))),
       n.kind !== "code" && st !== "head" && button("Make active", async () => {
         const r = await post(nodeAPI(n.id, "activate"));
         g.flash = { ok: `“${n.title}” is the head now.${r.prev_head ? " Nodes after it are inactive, and chats there can't save any more." : ""}` };
@@ -243,10 +423,16 @@ async function showNode(id, quiet) {
       }),
       n.kind === "code" && st !== "head" && button("Make active…", () => restoreStep(n, data.restore, false)),
       button("Edit", () => editForm(n)),
-      button("Forget…", () => forgetStep1(n, data.subtree), "danger")),
+      button("Forget", () => forgetStep1(n, data.subtree), "danger")),
   ];
   if (n.summary) { parts.push(el("h2", {}, "Summary")); parts.push(el("div", { class: "summary" }, markdown(n.summary))); }
-  if (n.decision) parts.push(el("h2", {}, "Decision"), choiceCard(n.decision));
+  if (n.decision) {
+    parts.push(el("h2", {}, "Decision"), choiceCard(n.decision));
+    const prev = n.revises && g.data.nodes.find((x) => x.id === n.revises);
+    const next = revisedIn(n);
+    if (prev) parts.push(el("p", { class: "small" }, "Replaces ", el("a", { href: graphPath(g.space, g.graph, prev.id) }, prev.title), "."));
+    if (next) parts.push(el("p", { class: "small" }, "Replaced later by ", el("a", { href: graphPath(g.space, g.graph, next.id) }, next.title), "."));
+  }
   if ((n.questions || []).length) {
     parts.push(el("h2", {}, "Open questions"));
     parts.push(el("ul", { class: "questions" }, n.questions.map((q) => el("li", {}, mdLine(q)))));
@@ -287,17 +473,37 @@ function nodeMarkdown(n) {
     out.push(`**Decided:** ${n.decision.choice}`);
     if ((n.decision.rejected || []).length) out.push(`**Rejected:** ${n.decision.rejected.join(" · ")}`);
     if (n.decision.why) out.push(`**Why:** ${n.decision.why}`);
+    if (byOf(n.decision)) out.push(`**Who:** ${byOf(n.decision)[0]}`);
+    if (n.decision.accepted) out.push(`**Accepted with:** “${n.decision.accepted}”`);
+    if (n.decision.evidence) out.push(`**From the conversation:** “${n.decision.evidence}”`);
     out.push("");
   }
   if ((n.questions || []).length) out.push("Open questions:", ...n.questions.map((q) => `- ${q}`), "");
   return out.join("\n").trimEnd() + "\n";
 }
 
+// byOf says who made a decision: [badge, explanation, style], or null.
+function byOf(c) {
+  if (c.by === "user" && c.proposed_by === "agent") return ["you accepted", "the agent proposed this, and you accepted it", "user"];
+  if (c.by === "user") return ["you decided", "you said this", "user"];
+  if (c.by === "agent") return ["agent proposed", "the agent proposed this and you haven't answered it yet", "agent"];
+  return null;
+}
+
+// revisedIn is the later decision that replaced n, if any.
+function revisedIn(n) {
+  return n.kind === "decision" ? g.data.nodes.find((x) => x.revises === n.id) : null;
+}
+
 function choiceCard(c, extra) {
+  const by = byOf(c);
   return el("div", { class: "decision" },
     el("div", { class: "what" }, mdLine(c.choice)),
-    (c.rejected || []).map((r) => el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(r)))),
+    by && el("div", { class: "row" }, "who ", el("b", {}, by[0]), el("span", { class: "muted" }, ` · ${by[1]}`)),
+    c.accepted && el("div", { class: "row evidence" }, "you accepted it with ", el("q", {}, c.accepted)),
     c.why && el("div", { class: "row" }, "why ", el("b", {}, mdLine(c.why))),
+    (c.rejected || []).map((r) => el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(r)))),
+    c.evidence && el("div", { class: "row evidence" }, "from the conversation ", el("q", {}, c.evidence)),
     extra);
 }
 
@@ -334,6 +540,7 @@ async function openChat(path, body) {
   g.flash = {
     chat: r,
     text: [
+      r.branch ? `New live branch “${r.branch.name}” starts here. The head and the selected branch stay as they are, and every other chat keeps saving to its own branch.` : "",
       moved ? `The head moved to “${head ? head.title : r.head}”. Nodes after it are inactive, and chats or sessions there can't save any more.` : "",
       body && body.restore ? "The project's files are back as they were then (what was there is saved: alog rewind can undo it)." : "",
       `The new ${r.app === "code" ? "session" : "chat"} remembers ${plural(r.remembered, "node", "nodes")} and nothing else.`,
@@ -357,7 +564,9 @@ function flashView() {
     el("div", { class: "gactions" },
       el("a", { class: "btn primary", href: f.chat.link }, code ? "Open in Claude Code" : "Open in Claude Desktop"),
       copyButton(() => f.chat.seed, "Copy the first message", "Paste it into any Claude chat")),
-    el("p", { class: "muted small" }, code
+    el("p", { class: "muted small" }, code && f.chat.branch
+      ? "Claude Code opens with the message filled in. Review it, then send it. alog records each turn of the session on the new branch, in this graph."
+      : code
       ? "It opens in this project with the message filled in. Review it, then send it. Or run claude in the project: a new session starts at the head."
       : "Claude Desktop opens with the message filled in. Review it, then send it."));
 }
@@ -545,26 +754,30 @@ function forgetStep2(n, subtree) {
   input.focus();
 }
 
-function forgetGraph() {
+// forgetGraph asks for the graph's name, then deletes it. t defaults to the
+// open graph. The graph list's menu passes its row's graph and where to go back to.
+function forgetGraph(t) {
+  t = t || { space: g.space, graph: g.graph, name: g.data.graph.name, nodes: g.data.nodes.length, back: showGraph };
   g.busy = true;
-  const name = g.data.graph.name;
+  const name = t.name;
   const input = el("input", { type: "text", autocomplete: "off", placeholder: name, "aria-label": "Type the graph's name to confirm" });
   const go = el("button", { type: "submit", class: "btn danger", disabled: "" }, "Forget the whole graph");
   input.addEventListener("input", () => { go.disabled = input.value !== name; });
   const err = el("div", { class: "error", hidden: "" });
   const f = el("form", { class: "gform danger-box" },
     el("h1", {}, `Forget the graph “${name}”?`),
-    el("p", {}, `This deletes all ${plural(g.data.nodes.length, "node", "nodes")}, its suggestions and every chat key. Nothing can come back. Type the graph's name to confirm.`),
+    el("p", {}, `This deletes ${t.nodes === 0 ? "the empty graph" : t.nodes === 1 ? "its only node" : `all ${t.nodes} nodes`}, its suggestions and every chat key. Nothing can come back. Type the graph's name to confirm.`),
     input, err,
-    el("div", { class: "gactions" }, go, button("Cancel", () => { g.busy = false; showGraph(); })));
+    el("div", { class: "gactions" }, go, button("Cancel", () => { g.busy = false; t.back(); })));
   f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (go.disabled) return;
     go.disabled = true;
     try {
-      await post(graphAPI("forget"), { name: input.value });
+      await post(`/api/graph/${enc(t.space)}/${enc(t.graph)}/forget`, { name: input.value });
       g.busy = false;
-      location.hash = "#/g";
+      if (location.hash === "#/g") { g.flash = null; await showSpaces(); showFlash({ ok: `Forgot the graph “${name}”.` }); }
+      else { g.flash = { ok: `Forgot the graph “${name}”.` }; g.keepFlash = true; location.hash = "#/g"; }
     } catch (e) { err.hidden = false; err.textContent = e.message; go.disabled = false; }
   });
   detail.replaceChildren(f);

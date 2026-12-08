@@ -69,6 +69,12 @@ Memory graph (ideation and code; --space S picks a space, --graph G a graph):
                              a space holds graphs: a topic (~/.alog/spaces) or this repo
   alog graph new <name> [--branch B] | list | use <g> | rename <g> <name> | forget <g>
                              a graph is one line of thinking; a new one starts empty
+  alog branch list | new <node> | explore <node> | select|park|abandon <b> [--reason R] | resume <b>
+                             named lines of a graph: one selected (its tip is the
+                             head), others live, parked or abandoned
+  alog branch review | resolve ...
+                             what an older alog or an outside change left, and how
+                             to resolve it (no node is ever deleted)
   alog tree                  the graph: ◉ head, ● active path, ○ inactive branches
   alog node add <title> [--summary S] [--question Q] [--decide C --rejected R --why W]
                              checkpoint at the head (or a decision you made)
@@ -85,7 +91,9 @@ Memory graph (ideation and code; --space S picks a space, --graph G a graph):
                              code node, a new Claude Code session (files put back first)
 
   alog install <agent> [--shared | --global | --print]
-                             hook alog into an agent (claude-code, cursor)
+                             hook alog into an agent (claude-code, cursor). With
+                             --global, Claude Code sessions outside an alog project
+                             are saved to the memory graph (~/.alog/spaces)
   alog install claude-desktop [--config FILE | --print]
                              memory-graph tools in Claude Desktop (restart it after)
   alog install vscode [--cursor] [--vsix FILE]
@@ -136,6 +144,8 @@ func main() {
 		err = cmdGraph(os.Args[2:])
 	case "node":
 		err = cmdNode(os.Args[2:])
+	case "branch":
+		err = cmdBranch(os.Args[2:])
 	case "tree":
 		err = cmdTree(os.Args[2:])
 	case "context":
@@ -144,6 +154,10 @@ func main() {
 		err = cmdOpen(os.Args[2:])
 	case "hook":
 		err = cmdHook(os.Args[2:])
+	case "capture-work":
+		err = cmdCaptureWork(os.Args[2:])
+	case "capture-import":
+		err = cmdCaptureImport(os.Args[2:])
 	case "install":
 		err = cmdInstall(os.Args[2:], true)
 	case "uninstall":
@@ -303,7 +317,7 @@ func cmdHook(args []string) error {
 				return nil // blocked: the prompt never runs, so there's no turn to record
 			}
 			if err == nil && ev != nil {
-				err = handle(*ev, "")
+				err = handleOrCapture(*ev)
 			}
 		}
 	case "cursor":
@@ -354,7 +368,7 @@ func cmdInstall(args []string, install bool) error {
 	agent := args[0]
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
 	shared := fs.Bool("shared", false, "claude-code: use the project's committed .claude/settings.json")
-	global := fs.Bool("global", false, "use the agent's user-wide settings (all projects; only those with `alog init` are recorded)")
+	global := fs.Bool("global", false, "use the agent's user-wide settings (all projects: those with `alog init` get full history, Claude Code sessions elsewhere go to the memory graph)")
 	printOnly := fs.Bool("print", false, "print the hook command instead of writing settings")
 	dir := fs.String("dir", ".", "project directory")
 	_ = fs.Parse(args[1:])

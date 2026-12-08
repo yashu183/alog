@@ -56,7 +56,23 @@ type Choice struct {
 	Choice   string   `json:"choice"`
 	Rejected []string `json:"rejected,omitempty"`
 	Why      string   `json:"why,omitempty"`
+	// By says who made it: ByUser or ByAgent. Empty when unknown.
+	By string `json:"by,omitempty"`
+	// Evidence is the sentence of the conversation it was read from.
+	Evidence string `json:"evidence,omitempty"`
+	// ProposedBy is set when the person accepted another's proposal: who
+	// proposed it (ByAgent). By is then ByUser.
+	ProposedBy string `json:"proposed_by,omitempty"`
+	// Accepted is the person's sentence that accepted the proposal, or that
+	// confirmed their own earlier choice (ProposedBy empty).
+	Accepted string `json:"accepted,omitempty"`
 }
+
+// Who made a decision.
+const (
+	ByUser  = "user"  // the person said it, or accepted the agent's proposal
+	ByAgent = "agent" // the agent proposed it and the person hasn't answered yet
+)
 
 // Node is one checkpoint.
 type Node struct {
@@ -73,6 +89,9 @@ type Node struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// CopiedFrom names where a copied node came from ("<graph name>").
 	CopiedFrom string `json:"copied_from,omitempty"`
+	// Revises names the earlier decision this decision changes. The earlier
+	// one stays as history and is no longer current. Only DecideAs sets it.
+	Revises string `json:"revises,omitempty"`
 	// Snapshot is the shadow commit of a code node.
 	Snapshot string    `json:"snapshot,omitempty"`
 	Created  time.Time `json:"created"`
@@ -86,6 +105,9 @@ type Graph struct {
 	Head    string    `json:"head,omitempty"`   // empty until the first node
 	Branch  string    `json:"branch,omitempty"` // git branch it follows (repo spaces)
 	Created time.Time `json:"created"`
+	// BranchSeq is the seq of the branch change that last wrote this file
+	// (branches.go). Older binaries drop it, which is how their changes are noticed.
+	BranchSeq int64 `json:"branch_seq,omitempty"`
 }
 
 // Info is a space's own settings.
@@ -193,7 +215,8 @@ func OpenSpace(dir string) (*Space, error) {
 		}
 		return nil, err
 	}
-	return &Space{Dir: dir, Info: info}, nil
+	s := &Space{Dir: dir, Info: info}
+	return s, s.checkFormat()
 }
 
 // OpenRepoSpace opens a repo's space, creating it on first use.
@@ -552,8 +575,21 @@ func (s *Space) Node(gid, ref string) (Node, error) {
 }
 
 // Path returns the node and its ancestors, root first, reading only those
-// nodes' files.
+// nodes' files. The confirmations anchored on the path are applied to it.
 func (s *Space) Path(gid, nid string) ([]Node, error) {
+	path, err := s.pathRaw(gid, nid)
+	if err != nil {
+		return nil, err
+	}
+	f, err := s.loadBranchFile(gid)
+	if err != nil {
+		return nil, err
+	}
+	return applyConfirmations(path, f.Confirmations), nil
+}
+
+// pathRaw is Path as the node files hold it.
+func (s *Space) pathRaw(gid, nid string) ([]Node, error) {
 	var rev []Node
 	seen := map[string]bool{}
 	for id := nid; id != ""; {
@@ -601,6 +637,7 @@ func (s *Space) IsActive(gid, nid string) (bool, error) {
 // Add creates a node as a child of n.Parent, which must be the head (or empty
 // for a graph's first node), and makes it the head. Text is redacted first.
 func (s *Space) Add(gid string, n Node) (Node, error) {
+	n.Revises = "" // only DecideAs links a revision
 	n.Kind = Kind(strings.TrimSpace(string(n.Kind)))
 	if n.Kind == "" {
 		n.Kind = Idea
@@ -613,7 +650,7 @@ func (s *Space) Add(gid string, n Node) (Node, error) {
 		return Node{}, err
 	}
 	defer unlock()
-	g, err := s.loadGraph(gid)
+	g, f, err := s.writable(gid)
 	if err != nil {
 		return Node{}, err
 	}
@@ -628,13 +665,80 @@ func (s *Space) Add(gid string, n Node) (Node, error) {
 		}
 		return Node{}, &StaleError{Graph: g.Name, Parent: n.Parent, Head: g.Head, ParentActive: active}
 	}
-	return s.addLocked(gid, g, n)
+	return s.addLocked(gid, g, f, n, nil)
 }
 
-// addLocked writes a checked node under the head. Call with the lock held.
-func (s *Space) addLocked(gid string, g Graph, n Node) (Node, error) {
+// addLocked writes a checked node under the head, from a graph loaded by
+// writable. On a graph with branch records, the selected branch's tip moves
+// with the head, and chats, when not nil, is the chat move still to make.
+// Call with the lock held.
+func (s *Space) addLocked(gid string, g Graph, f *branchFile, n Node, chats *pendingChats) (Node, error) {
+	if f != nil && f.recorded() {
+		sel := f.selected()
+		if sel == nil || sel.Tip != g.Head {
+			return Node{}, fmt.Errorf("graph %q %w: the selected branch doesn't end at the head", g.Name, ErrNeedsReview)
+		}
+		if n.Parent != g.Head {
+			return Node{}, &StaleError{Graph: g.Name, Parent: n.Parent, Head: g.Head}
+		}
+		return s.addOn(gid, g, f, f.index(sel.ID), n, chats)
+	}
 	if n.Parent != g.Head {
 		return Node{}, &StaleError{Graph: g.Name, Parent: n.Parent, Head: g.Head}
+	}
+	n, err := s.writeNew(gid, n)
+	if err != nil {
+		return Node{}, err
+	}
+	g.Head = n.ID
+	if err := s.saveGraph(g); err != nil {
+		return Node{}, err
+	}
+	return n, crash("graph")
+}
+
+// addOn writes a checked node at the tip of branch i of a graph with records.
+// The branch's tip moves to it, and the head too when the branch is selected:
+// no other branch changes. Call with the lock held.
+func (s *Space) addOn(gid string, g Graph, f *branchFile, i int, n Node, chats *pendingChats) (Node, error) {
+	b := &f.Branches[i]
+	if n.Parent != b.Tip {
+		return Node{}, fmt.Errorf("branch %q ends at %s, not %s: %w", b.Name, orNone(b.Tip), orNone(n.Parent), ErrBehind)
+	}
+	n, err := s.writeNew(gid, n)
+	if err != nil {
+		return Node{}, err
+	}
+	from := b.Tip
+	b.Tip = n.ID
+	head := g.Head
+	if b.Status == Selected {
+		head = n.ID
+	}
+	if chats != nil {
+		chats.Branch, chats.From, chats.To, chats.Seq = b.ID, from, n.ID, f.Seq+1
+		f.Pending = chats
+	}
+	return n, s.commit(gid, &g, f, head)
+}
+
+// writeNew writes node n, under n.Parent, as a new node file. Call with the
+// lock held.
+func (s *Space) writeNew(gid string, n Node) (Node, error) {
+	if n.Revises != "" {
+		// revises never crosses branches: it must name a decision before the
+		// new node on its own path.
+		path, err := s.pathRaw(gid, n.Parent)
+		if err != nil {
+			return Node{}, err
+		}
+		ok := false
+		for _, p := range path {
+			ok = ok || (p.ID == n.Revises && p.Kind == Decision)
+		}
+		if !ok {
+			return Node{}, fmt.Errorf("%s: %w", n.Revises, ErrRevisesOff)
+		}
 	}
 	n.ID = newID("n", func(id string) bool { return exists(s.nodePath(gid, id)) })
 	n.Created = now()
@@ -642,19 +746,23 @@ func (s *Space) addLocked(gid string, g Graph, n Node) (Node, error) {
 	if err := writeJSON(s.nodePath(gid, n.ID), n); err != nil {
 		return Node{}, err
 	}
-	g.Head = n.ID
-	return n, s.saveGraph(g)
+	return n, crash("node")
 }
 
 // Activate makes a node the head: "continue from here" or "make active".
 // It returns the previous head.
 func (s *Space) Activate(gid, nid string) (string, error) {
+	return s.activate(gid, nid, "")
+}
+
+// activate is Activate, retiring the chat holding key too, when given.
+func (s *Space) activate(gid, nid, key string) (string, error) {
 	unlock, err := s.lock()
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
-	g, err := s.loadGraph(gid)
+	g, f, err := s.writable(gid)
 	if err != nil {
 		return "", err
 	}
@@ -662,6 +770,11 @@ func (s *Space) Activate(gid, nid string) (string, error) {
 		return "", err
 	}
 	prev := g.Head
+	if f.recorded() {
+		return prev, s.activateLocked(gid, &g, f, nid, key)
+	}
+	// Without records the chat holding key needs no retiring: it is
+	// unbound, so it writes only at the head, which just left it.
 	g.Head = nid
 	return prev, s.saveGraph(g)
 }
@@ -686,7 +799,7 @@ func (s *Space) Edit(gid, nid string, change func(*Node)) (Node, error) {
 	}
 	n.Questions = append([]string(nil), old.Questions...)
 	change(&n)
-	n.ID, n.Parent, n.Kind, n.Created = old.ID, old.Parent, old.Kind, old.Created
+	n.ID, n.Parent, n.Kind, n.Created, n.Revises = old.ID, old.Parent, old.Kind, old.Created, old.Revises
 	if err := clean(&n); err != nil {
 		return Node{}, err
 	}
@@ -738,7 +851,7 @@ func (s *Space) forget(gid, nid string, code bool) ([]Node, error) {
 		return nil, err
 	}
 	defer unlock()
-	g, err := s.loadGraph(gid)
+	g, f, err := s.writable(gid)
 	if err != nil {
 		return nil, err
 	}
@@ -753,11 +866,48 @@ func (s *Space) forget(gid, nid string, code bool) ([]Node, error) {
 	for _, n := range gone {
 		headGone = headGone || n.ID == g.Head
 	}
+	deleted := map[string]bool{}
+	for _, n := range gone {
+		deleted[n.ID] = true
+	}
 	// Move the head first, so a failure part-way never leaves it on a deleted node.
+	head := g.Head
 	if headGone {
-		g.Head = gone[0].Parent
-		if err := s.saveGraph(g); err != nil {
+		head = gone[0].Parent
+	}
+	metaChanged := dropMeta(f, deleted)
+	if f.recorded() {
+		// Branches ending in the subtree go with it. The selected one, if it
+		// ends there, moves back with the head.
+		var kept []Branch
+		for _, b := range f.Branches {
+			switch {
+			case !deleted[b.Tip]:
+			case b.Status == Selected && head != "":
+				b.Tip = head
+				if deleted[b.Fork] {
+					b.Fork = head
+				}
+			default:
+				continue
+			}
+			kept = append(kept, b)
+		}
+		f.Branches = kept
+		if err := s.commit(gid, &g, f, head); err != nil {
 			return nil, err
+		}
+	} else {
+		if metaChanged {
+			if err := s.saveBranchFile(gid, f); err != nil {
+				return nil, err
+			}
+		}
+		if headGone {
+			g.Head = head
+			if err := s.saveGraph(g); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Chats bound to deleted nodes hold forgotten content: they lose their keys.
@@ -798,7 +948,39 @@ func (s *Space) Copy(srcGraph, nid, dst string) (Node, error) {
 	c.Parent = g.Head
 	c.CopiedFrom = src.Name
 	c.Fingerprint = ""
-	return s.Add(dst, c)
+	// The branch the original is on, by name: the selected one if it's there.
+	from := ""
+	if info, err := s.Branches(srcGraph); err == nil && info.Recorded {
+		nodes, _ := s.Nodes(srcGraph)
+		byID := map[string]Node{}
+		for _, x := range nodes {
+			byID[x.ID] = x
+		}
+		for _, b := range info.Branches {
+			if isAncestor(byID, nid, b.Tip) {
+				from = b.Name
+				break
+			}
+		}
+		if from != "" {
+			c.CopiedFrom = src.Name + " › " + from
+		}
+	}
+	c, err = s.Add(dst, c)
+	if err != nil {
+		return Node{}, err
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return c, err
+	}
+	defer unlock()
+	f, err := s.loadBranchFile(dst)
+	if err != nil {
+		return c, err
+	}
+	f.Copies = append(f.Copies, Provenance{Node: c.ID, FromGraph: src.ID, FromGraphName: src.Name, FromBranch: from, FromNode: n.ID, At: now()})
+	return c, s.saveBranchFile(dst, f)
 }
 
 // clean checks a node and hides secrets in its text.
@@ -816,7 +998,19 @@ func clean(n *Node) error {
 	}
 	n.Questions = qs
 	if n.Decision != nil {
-		d := Choice{Choice: strings.TrimSpace(redact.String(n.Decision.Choice)), Why: strings.TrimSpace(redact.String(n.Decision.Why))}
+		d := Choice{Choice: strings.TrimSpace(redact.String(n.Decision.Choice)), Why: strings.TrimSpace(redact.String(n.Decision.Why)),
+			Evidence: strings.TrimSpace(redact.String(n.Decision.Evidence))}
+		if by := n.Decision.By; by == ByUser || by == ByAgent {
+			d.By = by
+		}
+		if d.By == ByUser {
+			// Accepted is the person's sentence keeping it: an agent proposal
+			// they accepted, or their own earlier choice they confirmed.
+			if n.Decision.ProposedBy == ByAgent {
+				d.ProposedBy = ByAgent
+			}
+			d.Accepted = strings.TrimSpace(redact.String(n.Decision.Accepted))
+		}
 		for _, r := range n.Decision.Rejected {
 			if r = oneLine(redact.String(r)); r != "" {
 				d.Rejected = append(d.Rejected, r)

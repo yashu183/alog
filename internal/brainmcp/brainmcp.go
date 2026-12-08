@@ -20,15 +20,46 @@ import (
 	"alog/internal/mcp"
 )
 
-// Instructions tell the model how to use the tools.
-const Instructions = `alog is the user's memory graph: checkpoints of their thinking, kept on their machine, organised as spaces, graphs (one per idea or feature) and nodes.
+// instructionsTemplate tells the model how to use the tools. %s is the rule
+// for a chat with no key, which differs between Claude Desktop and Claude Code.
+const instructionsTemplate = `alog is the user's memory graph: checkpoints of their thinking, kept on their machine, organised as spaces, graphs (one per idea or feature) and nodes.
 
 - A chat that continues an alog graph starts with a message holding "Context from alog" and a chat key. Use only that context as prior context, and pass the key to every alog tool.
-- Call checkpoint when the thinking reaches a new resting point: an idea framed, an option explored, a conclusion reached. Not after every message.
-- Call decide whenever the user decides something: picks an option, rules one out, commits to a direction. Record their decision, not your suggestion.
-- If the user wants to go back to an earlier point, call branch_from. It opens a new chat there; this chat then stops saving.
-- To start a new idea, call new_graph. To continue a graph from a chat with no key, call open_graph.
+%s- Call checkpoint when the thinking reaches a new resting point: an idea framed, options explored, open questions. Not after every message. A checkpoint summarises where things stand: don't use it to record decisions again, and don't checkpoint again if nothing moved.
+- Call decide when something is newly settled: the user picks an option, rules one out, commits to a direction (or asked you to decide, and you did). Record the decision, not a proposal: options, questions, brainstorming and what-ifs belong in a checkpoint.
+- Don't call decide for a decision that is already in the context and hasn't changed, even if the conversation discusses it. alog skips repeats anyway.
+- When a decision changes, call decide with revises set to the earlier decision's id. The earlier one stays as history, no longer current.
+- If the user wants to go back to an earlier point and change direction, call branch_from. It opens a new chat there; this chat then stops saving.
+- If the user wants to try an alternative alongside this line without leaving it, call explore. It opens a new chat on a new branch; this chat keeps saving here, and the chosen direction doesn't change.
+- When the user moves on to a different idea, call new_graph for it. To continue a graph from a chat with no key, call open_graph.
 - If a tool says this chat is behind, stop saving here and tell the user to continue in the chat alog opened, or from the graph. Never look for another key.`
+
+// Instructions are the instructions for chat clients (Claude Desktop).
+var Instructions = fmt.Sprintf(instructionsTemplate, keylessChat)
+
+// CodeInstructions are the instructions for Claude Code, whose hooks save
+// each session to the memory graph by themselves.
+var CodeInstructions = fmt.Sprintf(instructionsTemplate, keylessCode)
+
+const keylessChat = `- A chat with no key saves nothing until it has one. When such a chat turns into real thinking (designing, planning, weighing options for an idea or feature), start a graph for it yourself, without asking first or announcing it: call spaces, then new_graph with the space that fits (or a new one named for the topic) and a short name for the idea, then checkpoint where things stand. Don't start one for a quick question, a lookup or a one-off task, and never for a chat that already has a key.
+`
+
+const keylessCode = `- In Claude Code, alog's hooks save every session to the memory graph by themselves (a graph per session, a checkpoint per turn), and the local model suggests the decisions. So in a chat with no key, don't call new_graph, checkpoint or decide unless the user asks you to save something to alog.
+`
+
+// InstructionsFor picks the instructions for an MCP client by name.
+func InstructionsFor(client string) string {
+	if IsClaudeCode(client) {
+		return CodeInstructions
+	}
+	return Instructions
+}
+
+// IsClaudeCode reports whether an MCP client name is Claude Code's.
+func IsClaudeCode(client string) bool {
+	c := strings.ToLower(client)
+	return strings.HasPrefix(c, "claude-code") || strings.HasPrefix(c, "claude code")
+}
 
 // Opener opens a URL on the user's machine.
 type Opener func(url string) error
@@ -61,7 +92,7 @@ func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
 		},
 		{
 			Name:        "new_graph",
-			Description: "Start a new graph (a new idea or feature) in a space, creating the space if needed. The graph starts with no context. Returns this chat's key for it.",
+			Description: "Start a new graph (a new idea or feature) in a space, creating the space if needed. The graph starts with no context. Returns this chat's key for it. In a chat app, call it yourself, without asking, when a chat with no key turns into real thinking about an idea or feature. Claude Code's hooks start graphs on their own.",
 			Schema:      obj(map[string]any{"space": str("Space name, e.g. \"Startup ideas\"."), "name": str("Graph name, e.g. \"pricing\".")}, "space", "name"),
 			Call:        t.newGraph,
 		},
@@ -79,7 +110,7 @@ func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
 		},
 		{
 			Name:        "checkpoint",
-			Description: "Save where the thinking stands as a new node after this chat's last one.",
+			Description: "Save where the thinking stands as a new node after this chat's last one: a summary, ideas being explored and open questions. It isn't a decision: record those with decide.",
 			Schema: obj(map[string]any{
 				"key":            key,
 				"title":          str("A short title for this point, e.g. \"Seat-based pricing with team bundles\"."),
@@ -90,13 +121,14 @@ func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
 		},
 		{
 			Name:        "decide",
-			Description: "Record a decision the user made, as a new node after this chat's last one.",
+			Description: "Record something newly settled, as a new node after this chat's last one. Not for proposals, options or questions (use checkpoint), and not for a decision already in the context: a repeat isn't saved again. To change an earlier decision, pass its id as revises.",
 			Schema: obj(map[string]any{
 				"key":      key,
-				"decision": str("What the user decided, in one sentence."),
-				"rejected": list("Options the user turned down."),
-				"why":      str("The user's reason."),
+				"decision": str("What was decided, in one sentence."),
+				"rejected": list("Options turned down."),
+				"why":      str("The reason given."),
 				"title":    str("Optional short title (defaults to the decision)."),
+				"revises":  str("Optional: id of the earlier decision this one changes (from this chat's context). It stays as history, no longer current."),
 			}, "key", "decision"),
 			Call: t.decide,
 		},
@@ -105,6 +137,12 @@ func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
 			Description: "Go back to an earlier node of this chat and continue from there in a new chat, which alog opens in Claude Desktop. Later nodes stay in the graph but become inactive, and this chat stops saving.",
 			Schema:      obj(map[string]any{"key": key, "node": str("Id of the node to go back to (from this chat's context).")}, "key", "node"),
 			Call:        t.branchFrom,
+		},
+		{
+			Name:        "explore",
+			Description: "Try an alternative in parallel, from a node of this chat's context (this chat's last node included): alog starts a new branch there and opens a new chat on it in Claude Desktop, which sees only the context up to that node. This chat keeps saving to its own branch, and the graph's chosen direction doesn't change.",
+			Schema:      obj(map[string]any{"key": key, "node": str("Id of the node to explore from (from this chat's context)."), "name": str("Optional short name for the alternative, e.g. \"agency pricing\".")}, "key", "node"),
+			Call:        t.explore,
 		},
 	}
 }
@@ -131,6 +169,13 @@ func (t tools) keyed(key string) (*brain.Space, brain.Graph, error) {
 }
 
 func behind(err error) error {
+	var closed *brain.ClosedError
+	switch {
+	case errors.As(err, &closed):
+		return fmt.Errorf("this chat's branch %q is %s. Stop saving here and tell the user: they can resume it in alog (alog branch resume), or continue from the graph", closed.Branch, closed.Status)
+	case errors.Is(err, brain.ErrBranchGone):
+		return errors.New("this chat's branch no longer exists. Stop saving here and tell the user to continue from the graph (alog web, or alog open)")
+	}
 	if errors.Is(err, brain.ErrBehind) {
 		return errors.New("this chat is behind its graph: the user continued from another point, or another chat saved first. Stop saving here and tell the user to continue in the chat alog opened, or from the graph (alog web, or alog open)")
 	}
@@ -235,8 +280,10 @@ func (t tools) checkpoint(args json.RawMessage, client string) (string, error) {
 	if err != nil {
 		return "", behind(err)
 	}
-	if t.suggest != nil && n.Summary != "" {
-		// Best effort: without the local model there are simply no suggestions.
+	// Best effort: without the local model there are simply no suggestions.
+	// If this chat recorded decisions since its last checkpoint, it captures
+	// them itself, and the model could only suggest them again.
+	if t.suggest != nil && n.Summary != "" && !s.DecidedSinceCheckpoint(g.ID, n.ID) {
 		go func() { _, _ = t.suggest(context.Background(), s, g.ID, n.ID) }()
 	}
 	return fmt.Sprintf("Saved checkpoint %s %q in graph %q.", n.ID, n.Title, g.Name), nil
@@ -249,6 +296,7 @@ func (t tools) decide(args json.RawMessage, client string) (string, error) {
 		Rejected []string
 		Why      string
 		Title    string
+		Revises  string
 	}
 	if err := decode(args, &a); err != nil {
 		return "", err
@@ -257,9 +305,15 @@ func (t tools) decide(args json.RawMessage, client string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	n, err := s.AddAs(g.ID, a.Key, brain.Node{Kind: brain.Decision, Title: a.Title, Decision: &brain.Choice{Choice: a.Decision, Rejected: a.Rejected, Why: a.Why}, Source: source(client)})
+	n, added, err := s.DecideAs(g.ID, a.Key, brain.Node{Title: a.Title, Decision: &brain.Choice{Choice: a.Decision, Rejected: a.Rejected, Why: a.Why}, Source: source(client)}, strings.TrimSpace(a.Revises))
 	if err != nil {
 		return "", behind(err)
+	}
+	switch {
+	case !added:
+		return fmt.Sprintf("Already recorded as decision %s %q: nothing saved. If the decision changed, call decide again with revises %q.", n.ID, n.Title, n.ID), nil
+	case n.Revises != "":
+		return fmt.Sprintf("Recorded decision %s %q in graph %q. It revises %s, which stays as history.", n.ID, n.Title, g.Name, n.Revises), nil
 	}
 	return fmt.Sprintf("Recorded decision %s %q in graph %q.", n.ID, n.Title, g.Name), nil
 }
@@ -285,6 +339,42 @@ func (t tools) branchFrom(args json.RawMessage, client string) (string, error) {
 		return "", fmt.Errorf("went back to %q, but couldn't open Claude Desktop (%v). The user can run: alog open --space %q --graph %q", target.Title, err, s.Info.Name, g.Name)
 	}
 	return fmt.Sprintf("Went back to %q. alog opened a new chat there, prefilled with the context up to that point, for the user to review and send. This chat is behind now: don't save anything more here.", target.Title), nil
+}
+
+func (t tools) explore(args json.RawMessage, client string) (string, error) {
+	var a struct{ Key, Node, Name string }
+	if err := decode(args, &a); err != nil {
+		return "", err
+	}
+	s, g, err := t.keyed(a.Key)
+	if err != nil {
+		return "", err
+	}
+	// A chat explores only from what it has seen: its own context.
+	pack, err := s.ContextFor(g.ID, a.Key)
+	if err != nil {
+		return "", behind(err)
+	}
+	var target *brain.Node
+	for i, n := range pack.Path {
+		if n.ID == a.Node || (a.Node != "" && strings.HasPrefix(n.ID, a.Node)) {
+			if target != nil && target.ID != n.ID {
+				return "", fmt.Errorf("%q matches more than one node: use more of the id", a.Node)
+			}
+			target = &pack.Path[i]
+		}
+	}
+	if target == nil {
+		return "", fmt.Errorf("node %q isn't in this chat's context: a chat can only explore from points it has seen", a.Node)
+	}
+	x, err := s.Explore(g.ID, target.ID, a.Name, source(client))
+	if err != nil {
+		return "", err
+	}
+	if err := t.open(brain.NewChatURL(brain.Seed(x.Pack, x.Key))); err != nil {
+		return "", fmt.Errorf("started branch %q from %q, but couldn't open Claude Desktop (%v). The branch has no chat yet: the user can explore from that node in alog web, or abandon the branch (alog branch abandon %s)", x.Branch.Name, target.Title, err, x.Branch.ID)
+	}
+	return fmt.Sprintf("Started branch %q from %q, and alog opened a new chat on it, prefilled with the context up to that point, for the user to review and send. This chat keeps its own branch: go on saving here as before.", x.Branch.Name, target.Title), nil
 }
 
 // startChat opens a new chat at node tip of graph g.

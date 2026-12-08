@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"alog/internal/brain"
+	"alog/internal/capture"
 	"alog/internal/engine"
 	"alog/internal/extract"
 )
@@ -33,11 +34,13 @@ func (s *Server) graphRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/space", s.apiNewSpace)
 	mux.HandleFunc("POST /api/graph/{space}", s.apiNewGraph)
+	mux.HandleFunc("POST /api/space/{space}/forget", s.apiForgetSpace)
 	mux.HandleFunc("POST /api/graph/{space}/{graph}/add", s.apiAdd)
 	mux.HandleFunc("POST /api/graph/{space}/{graph}/open", s.apiOpenHead)
 	mux.HandleFunc("POST /api/graph/{space}/{graph}/forget", s.apiForgetGraph)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/activate", s.apiActivate)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/continue", s.apiContinue)
+	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/explore", s.apiExplore)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/edit", s.apiEdit)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/forget", s.apiForget)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/suggest", s.apiSuggest)
@@ -151,9 +154,23 @@ func (s *Server) apiGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	active := []string{}
+	onPath := map[string]brain.Node{}
 	for _, n := range path {
 		active = append(active, n.ID)
+		onPath[n.ID] = n
 	}
+	// The selected path's confirmations show on its nodes.
+	for i, n := range nodes {
+		if p, ok := onPath[n.ID]; ok {
+			nodes[i] = p
+		}
+	}
+	branches, err := sp.Branches(g.ID)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	g, _ = sp.Graph(g.ID) // Branches may have finished an interrupted change
 	sugg, err := sp.Suggestions(g.ID)
 	if err != nil {
 		failErr(w, err)
@@ -171,7 +188,29 @@ func (s *Server) apiGraph(w http.ResponseWriter, r *http.Request) {
 		"nodes":       nodes,
 		"active":      active,
 		"suggestions": sugg,
+		"branches":    branches,
+		"lines":       lineStatus(nodes, branches.Branches),
 	})
+}
+
+// lineStatus gives each node the status of the best branch through it:
+// selected, live, parked, then abandoned.
+func lineStatus(nodes []brain.Node, branches []brain.Branch) map[string]string {
+	parent := map[string]string{}
+	for _, n := range nodes {
+		parent[n.ID] = n.Parent
+	}
+	order := map[string]int{brain.Selected: 0, brain.Live: 1, brain.Parked: 2, brain.Abandoned: 3}
+	out := map[string]string{}
+	for _, b := range branches {
+		for id, seen := b.Tip, map[string]bool{}; id != "" && !seen[id]; id = parent[id] {
+			seen[id] = true
+			if cur, ok := out[id]; !ok || order[b.Status] < order[cur] {
+				out[id] = b.Status
+			}
+		}
+	}
+	return out
 }
 
 // apiNode is one node with what it remembers: the context a chat continuing
@@ -191,6 +230,16 @@ func (s *Server) apiNode(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		failErr(w, err)
 		return
+	}
+	if active {
+		// Show it as the selected path holds it, with its confirmations.
+		if path, err := sp.ActivePath(g.ID); err == nil {
+			for _, p := range path {
+				if p.ID == n.ID {
+					n = p
+				}
+			}
+		}
 	}
 	sub, err := sp.Subtree(g.ID, n.ID)
 	if err != nil {
@@ -424,6 +473,41 @@ func (s *Server) apiContinue(w http.ResponseWriter, r *http.Request) {
 	s.chat(w, s.engine(r), sp, g, n.ID, prev)
 }
 
+// apiExplore is "Explore from here": a new live branch at the node and a
+// chat bound to it (a Claude Code session for a graph captured from Claude
+// Code, else a Claude Desktop chat). The head, the selected branch and every
+// other chat stay as they are.
+func (s *Server) apiExplore(w http.ResponseWriter, r *http.Request) {
+	var a struct {
+		Name string `json:"name"`
+	}
+	if err := readBody(r, &a); err != nil {
+		fail(w, err, http.StatusBadRequest)
+		return
+	}
+	sp, g, n, err := s.node(r)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	x, err := sp.Explore(g.ID, n.ID, a.Name, "web")
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	seed, link, app := capture.ExploreChat(s.Home, sp, g.ID, x)
+	reply(w, map[string]any{
+		"app":        app,
+		"link":       link,
+		"seed":       seed,
+		"remembered": len(x.Pack.Path),
+		"short_seed": !strings.HasPrefix(seed, x.Pack.Markdown),
+		"prev_head":  g.Head,
+		"head":       g.Head,
+		"branch":     x.Branch,
+	})
+}
+
 // apiActivate is "Make active": the node becomes the head, without a new chat.
 func (s *Server) apiActivate(w http.ResponseWriter, r *http.Request) {
 	_, _, n, prev, ok := s.moveHead(w, r)
@@ -510,6 +594,39 @@ func (s *Server) apiForget(w http.ResponseWriter, r *http.Request) {
 
 // apiForgetGraph deletes a whole graph. The page sends the graph's name, typed
 // by the user.
+// apiForgetSpace deletes a space with everything in it: its graphs, nodes,
+// suggestions and chat keys. The user types the space's name to confirm. This
+// repo's space is only deleted once it has no graphs: each graph's code
+// snapshots are forgotten through the shadow repo, one graph at a time.
+func (s *Server) apiForgetSpace(w http.ResponseWriter, r *http.Request) {
+	var a struct{ Name string }
+	if err := readBody(r, &a); err != nil {
+		fail(w, err, http.StatusBadRequest)
+		return
+	}
+	ref := r.PathValue("space")
+	sp, err := s.space(ref, false)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	if a.Name != sp.Info.Name {
+		fail(w, fmt.Errorf("type the space's name, %q, to delete it", sp.Info.Name), http.StatusBadRequest)
+		return
+	}
+	if ref == repoRef {
+		if gs, _ := sp.Graphs(); len(gs) > 0 {
+			fail(w, fmt.Errorf("this repo's space still has %d %s: delete them first, so their code snapshots are forgotten too", len(gs), plural(len(gs), "graph", "graphs")), http.StatusConflict)
+			return
+		}
+	}
+	if err := sp.Remove(); err != nil {
+		failErr(w, err)
+		return
+	}
+	reply(w, map[string]any{"forgotten": ref})
+}
+
 func (s *Server) apiForgetGraph(w http.ResponseWriter, r *http.Request) {
 	var a struct{ Name string }
 	if err := readBody(r, &a); err != nil {
@@ -615,4 +732,11 @@ func failErr(w http.ResponseWriter, err error) {
 	default:
 		fail(w, err, http.StatusBadRequest)
 	}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

@@ -225,3 +225,24 @@ func TestTurnEndCarriesTranscript(t *testing.T) {
 		}
 	}
 }
+
+// Each turn lists the tools its agent called, so capture can tell a turn the
+// agent saved with alog's tools.
+func TestTurnsListTheirTools(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	lines := []string{
+		`{"type":"user","timestamp":"2026-12-08T10:00:00Z","message":{"content":"Explore $29"}}`,
+		`{"type":"assistant","timestamp":"2026-12-08T10:00:01Z","message":{"content":[{"type":"tool_use","name":"mcp__alog__checkpoint","input":{}}]}}`,
+		`{"type":"user","timestamp":"2026-12-08T10:00:02Z","message":{"content":[{"type":"tool_result","content":"Saved"}]}}`,
+		`{"type":"assistant","timestamp":"2026-12-08T10:00:03Z","message":{"content":[{"type":"text","text":"Saved it."}]}}`,
+		`{"type":"user","timestamp":"2026-12-08T10:01:00Z","message":{"content":"And annual?"}}`,
+		`{"type":"assistant","timestamp":"2026-12-08T10:01:01Z","message":{"content":[{"type":"text","text":"$290."}]}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turns := Turns(path)
+	if len(turns) != 2 || strings.Join(turns[0].Tools, ",") != "mcp__alog__checkpoint" || len(turns[1].Tools) != 0 || turns[0].Reply != "Saved it." {
+		t.Fatalf("turns: %+v", turns)
+	}
+}

@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
 
 	"alog/internal/redact"
 )
@@ -90,10 +92,14 @@ func (s *Space) Suggest(gid, from string, list []Suggestion) ([]Suggestion, erro
 	for _, x := range kept {
 		taken[x.ID] = true
 	}
+	known, err := s.pathDecisions(gid, from)
+	if err != nil {
+		return nil, err
+	}
 	var added []Suggestion
 	for _, x := range list {
 		x.Choice = cleanChoice(x.Choice)
-		if x.Choice.Choice == "" {
+		if x.Choice.Choice == "" || Repeats(x.Choice.Choice, known) != nil {
 			continue
 		}
 		x.ID = newID("s", func(id string) bool { return taken[id] })
@@ -124,7 +130,7 @@ func (s *Space) ConfirmSuggestion(gid, sid string, change *Choice) (Node, error)
 	if i < 0 {
 		return Node{}, fmt.Errorf("suggestion %s: %w", sid, ErrNotFound)
 	}
-	g, err := s.loadGraph(gid)
+	g, f, err := s.writable(gid)
 	if err != nil {
 		return Node{}, err
 	}
@@ -144,11 +150,54 @@ func (s *Space) ConfirmSuggestion(gid, sid string, change *Choice) (Node, error)
 	if err := clean(&n); err != nil {
 		return Node{}, err
 	}
-	n, err = s.addLocked(gid, g, n)
+	n, err = s.addLocked(gid, g, f, n, &pendingChats{})
 	if err != nil {
 		return Node{}, err
 	}
+	if err := s.advanceChats(gid, f, g.Head, n.ID); err != nil {
+		return Node{}, err
+	}
 	return n, s.saveSuggestions(gid, append(all[:i], all[i+1:]...))
+}
+
+// advanceChats moves the chats at node from (the old head) to node to, which
+// was just added under it. A decision confirmed from a chat's checkpoint
+// extends that chat: without this, the chat would be behind and stop saving.
+// On a graph with branch records only the selected branch's chats move: a
+// chat explored from the same node is on another branch. Call with the lock
+// held.
+func (s *Space) advanceChats(gid string, f *branchFile, from, to string) error {
+	if from == "" {
+		return nil
+	}
+	chats, err := s.loadChats(gid)
+	if err != nil {
+		return err
+	}
+	sel := ""
+	if f != nil && f.recorded() {
+		if b := f.selected(); b != nil {
+			sel = b.ID
+		}
+	}
+	moved := false
+	for k, c := range chats {
+		if c.Tip != from {
+			continue
+		}
+		if f != nil {
+			if id, bound := f.Bindings[k]; contains(f.Retired, k) || (bound && id != sel) {
+				continue
+			}
+		}
+		c.Tip = to
+		chats[k] = c
+		moved = true
+	}
+	if !moved {
+		return nil
+	}
+	return s.saveChats(gid, chats)
 }
 
 // DismissSuggestion deletes a suggestion.
@@ -192,6 +241,119 @@ func (s *Space) dropSuggestions(gid string, gone []Node) error {
 	return s.saveSuggestions(gid, kept)
 }
 
+// pathDecisions returns the current decisions a suggestion from the
+// checkpoint from could repeat: those on its own path and, when it is on the
+// active path, those up to the head (where a confirmed one would go).
+func (s *Space) pathDecisions(gid, from string) ([]Node, error) {
+	path, err := s.Path(gid, from)
+	if err != nil {
+		return nil, err
+	}
+	g, err := s.loadGraph(gid)
+	if err != nil {
+		return nil, err
+	}
+	if ok, err := s.onPath(gid, g.Head, from); err != nil {
+		return nil, err
+	} else if ok {
+		if path, err = s.Path(gid, g.Head); err != nil {
+			return nil, err
+		}
+	}
+	return CurrentDecisions(path), nil
+}
+
+// DecidedSinceCheckpoint reports whether a decision was recorded between the
+// checkpoint nid and the checkpoint before it on its path.
+func (s *Space) DecidedSinceCheckpoint(gid, nid string) bool {
+	path, err := s.Path(gid, nid)
+	if err != nil {
+		return false
+	}
+	for i := len(path) - 2; i >= 0; i-- {
+		switch path[i].Kind {
+		case Decision:
+			return true
+		case Idea:
+			return false
+		}
+	}
+	return false
+}
+
+// CurrentDecisions returns the decisions on path that no later decision on
+// it revises.
+func CurrentDecisions(path []Node) []Node {
+	revised := map[string]bool{}
+	for _, n := range path {
+		if n.Revises != "" {
+			revised[n.Revises] = true
+		}
+	}
+	var out []Node
+	for _, n := range path {
+		if n.Kind == Decision && n.Decision != nil && !revised[n.ID] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Repeats returns the decision in known that choice says again, or nil. A
+// choice repeats a decision when at least two thirds of its words are in the
+// decision's title and choice, and so is every number and negation in it ($59
+// instead of $49, or "no trial" against "a trial", is a new decision). It errs
+// towards keeping: a repeat let through costs a click, a decision taken for a
+// repeat is lost. Rejected options aren't compared, so bringing one back is new.
+func Repeats(choice string, known []Node) *Node {
+	w := words(choice)
+	if len(w) < 2 {
+		return nil
+	}
+	for i := range known {
+		if sameWords(w, words(known[i].Title+" "+known[i].Decision.Choice)) {
+			return &known[i]
+		}
+	}
+	return nil
+}
+
+func sameWords(w, k map[string]bool) bool {
+	hits := 0
+	for word := range w {
+		if k[word] {
+			hits++
+		} else if negations[word] || (word[0] >= '0' && word[0] <= '9') {
+			return false
+		}
+	}
+	return 3*hits >= 2*len(w)
+}
+
+var negations = map[string]bool{"no": true, "not": true, "never": true, "without": true, "don": true, "dont": true}
+
+var stopWords = map[string]bool{"a": true, "an": true, "and": true, "the": true, "of": true, "to": true, "in": true,
+	"on": true, "for": true, "with": true, "from": true, "at": true, "by": true, "or": true, "is": true, "be": true,
+	"we": true, "it": true, "as": true}
+
+// words splits text into lowercase words without stop words, plurals folded
+// ("seats" is "seat").
+func words(text string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if stopWords[w] {
+			continue
+		}
+		if len(w) > 3 && strings.HasSuffix(w, "s") && !strings.HasSuffix(w, "ss") {
+			w = w[:len(w)-1]
+		}
+		out[w] = true
+	}
+	return out
+}
+
 // onPath reports whether nid is tip or one of its ancestors.
 func (s *Space) onPath(gid, tip, nid string) (bool, error) {
 	if tip == "" {
@@ -221,6 +383,10 @@ func indexOf(list []Suggestion, id string) int {
 func cleanChoice(c Choice) Choice {
 	c.Choice = redact.String(oneLine(c.Choice))
 	c.Why = redact.String(oneLine(c.Why))
+	c.Evidence = redact.String(oneLine(c.Evidence))
+	if c.By != ByUser && c.By != ByAgent {
+		c.By = ""
+	}
 	var rej []string
 	for _, r := range c.Rejected {
 		if r = redact.String(oneLine(r)); r != "" {

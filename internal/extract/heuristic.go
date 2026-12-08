@@ -3,6 +3,8 @@ package extract
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"alog/internal/event"
 )
@@ -72,10 +74,36 @@ func agentSentences(in Input) []string {
 	return out
 }
 
+// midSentence are abbreviations that a sentence doesn't end on.
+var midSentence = map[string]bool{"incl": true, "e.g": true, "eg": true, "i.e": true, "ie": true,
+	"vs": true, "cf": true, "approx": true, "esp": true, "w.r.t": true}
+
+// abbreviationEnds reports whether the period at the end of before belongs to
+// an abbreviation rather than ending a sentence. "etc." can end one, so it
+// only counts when the text goes on in lowercase or with a number.
+func abbreviationEnds(before, after string) bool {
+	i := len(before)
+	for i > 0 && (unicode.IsLetter(rune(before[i-1])) || before[i-1] == '.') {
+		i--
+	}
+	word := strings.ToLower(strings.Trim(before[i:], "."))
+	if midSentence[word] {
+		return true
+	}
+	if word == "etc" {
+		r, _ := utf8.DecodeRuneInString(after)
+		return unicode.IsLower(r) || unicode.IsDigit(r)
+	}
+	return false
+}
+
 func splitSentences(text string) []string {
 	var out []string
 	last := 0
 	for _, m := range sentenceEnd.FindAllStringSubmatchIndex(text, -1) {
+		if m[2] >= 0 && text[m[2]] == '.' && abbreviationEnds(text[:m[2]], text[m[1]:]) {
+			continue // "incl. 3 seats" is one sentence
+		}
 		end := m[1]
 		if m[2] >= 0 {
 			end = m[3] // keep the punctuation

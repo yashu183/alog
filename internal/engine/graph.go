@@ -59,32 +59,42 @@ func (e *Engine) ActiveGraph(sp *brain.Space) (brain.Graph, bool) {
 
 // linkTurn adds the turn snapshotted as hash to the active graph. Call with
 // the store lock held.
+//
+// A project with no graph yet gets one, named after the project, so its turns
+// show in the memory graph without any setup.
 func (e *Engine) linkTurn(s *store.SessionState, hash string, n record.Note) error {
-	sp, err := e.Space()
-	if sp == nil {
+	sp, err := brain.OpenRepoSpace(e.Store.Root)
+	if err != nil {
 		return err
 	}
 	g, ok := e.ActiveGraph(sp)
 	if !ok {
-		return nil
+		gs, err := sp.Graphs()
+		if err != nil {
+			return err
+		}
+		if len(gs) > 0 {
+			return nil // graphs exist but none is in use: the user chose that
+		}
+		if g, err = sp.NewGraph(sp.Info.Name, ""); err != nil {
+			return err
+		}
 	}
 	if s.Graph != g.ID {
-		s.Graph, s.Node = g.ID, ""
+		s.Graph, s.Node, s.Branch = g.ID, "", ""
 	}
-	parent := g.Head
 	if s.Node != "" {
-		if active, _ := sp.IsActive(g.ID, s.Node); !active {
-			if _, err := sp.Node(g.ID, s.Node); err != nil {
-				return nil // its node was forgotten: what it builds on is gone, so it stays out of the graph
-			}
-			parent = s.Node // behind: its turns go on its own branch
+		if _, err := sp.Node(g.ID, s.Node); err != nil {
+			return nil // its node was forgotten: what it builds on is gone, so it stays out of the graph
 		}
 	}
 	title := Subject(n.Prompt)
 	if FirstLine(n.Prompt) == "" {
 		title = fmt.Sprintf("Turn %d", n.Turn)
 	}
-	node, _, err := sp.AddCode(g.ID, parent, brain.Node{
+	// The session's own line takes the turn: the head when it is on the
+	// active path, else its branch (or under its node), never the active one.
+	turn, err := sp.AddCode(g.ID, brain.CodeAt{Node: s.Node, Branch: s.Branch}, brain.Node{
 		Title:    title,
 		Summary:  Truncate(strings.TrimSpace(n.Summary), 2000),
 		Source:   s.Agent,
@@ -93,7 +103,10 @@ func (e *Engine) linkTurn(s *store.SessionState, hash string, n record.Note) err
 	if err != nil {
 		return fmt.Errorf("adding turn %d to graph %q: %w", n.Turn, g.Name, err)
 	}
-	s.Node = node.ID
+	s.Node = turn.Node.ID
+	if turn.Branch != "" {
+		s.Branch = turn.Branch
+	}
 	return nil
 }
 
@@ -133,6 +146,23 @@ func (e *Engine) CheckSession(session string) (SessionCheck, error) {
 		c.Behind = true
 		c.Reason = "what this session built on was forgotten"
 		return c, nil
+	}
+	if s.Branch != "" {
+		// The project's files are the head's, so only a session on the
+		// active path may go on. Its branch explains why when it can't.
+		b, on, err := sp.SessionBranch(g.ID, s.Branch, n.ID)
+		switch {
+		case errors.Is(err, brain.ErrNotFound):
+			c.Behind = true
+			c.Reason = "this session's branch no longer exists"
+			return c, nil
+		case err != nil:
+			return SessionCheck{}, err
+		case on && (b.Status == brain.Parked || b.Status == brain.Abandoned):
+			c.Behind = true
+			c.Reason = fmt.Sprintf("this session's branch %q is %s", b.Name, b.Status)
+			return c, nil
+		}
 	}
 	if active, err := sp.IsActive(g.ID, n.ID); err != nil {
 		return SessionCheck{}, err

@@ -56,6 +56,9 @@ type Extract struct {
 	TimeoutSeconds int `json:"timeout_seconds"`
 	// Background runs extraction after every turn. Off, it only runs with `alog extract`.
 	Background bool `json:"background"`
+	// Confirm keeps the decisions the model finds after a checkpoint waiting
+	// in the graph view for the user. Off (the default), they're added at once.
+	Confirm bool `json:"confirm"`
 }
 
 // Default is used for anything the file doesn't set.
