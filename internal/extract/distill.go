@@ -3,6 +3,7 @@ package extract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -661,9 +662,13 @@ func refersTo(ctx context.Context, o Ollama, sentence string, statements []strin
 	return idx, nil
 }
 
+// ErrNoModel means the local model is needed and isn't usable: the extract
+// provider is off, or Ollama or the model isn't there.
+var ErrNoModel = errors.New("this needs the local model")
+
 // RunDistill distills a turn with the configured model.
 func RunDistill(ctx context.Context, c config.Extract, in TurnInput) (Distilled, string, error) {
-	if c.Provider == config.ProviderOff || c.Provider == config.ProviderHeuristic {
+	if c.Provider == config.ProviderOff {
 		return Distilled{}, "", fmt.Errorf("%w, and the extract provider is %q", ErrNoModel, c.Provider)
 	}
 	// Reasoning stays off: with it, qwen3 can loop and never answer on a long

@@ -49,7 +49,7 @@ Usage:
                              the memory graphs (continue, make active, edit, forget)
   alog extract [ref] [--all] [--force] [--dry-run] [--json]
                              infer the decisions in a turn from what the agent wrote
-                             (local model via Ollama, or a heuristic without one).
+                             (local model via Ollama; without it, nothing is inferred).
                              Runs in the background after every turn by default;
                              settings are in .alog/config.json
   alog rewind <ref> [--dry-run] [--yes] [--force]
@@ -65,6 +65,9 @@ Usage:
   alog mcp [--dir D]         MCP server with a log_decision tool, for any MCP agent
 
 Memory graph (ideation and code; --space S picks a space, --graph G a graph):
+  alog mode [auto|manual]    show or set how conversations are saved: auto (as they
+                             go) or manual (only when you say checkpoint). Restart
+                             Claude Desktop and Claude Code sessions after a change
   alog space new <name> | list | forget <name>
                              a space holds graphs: a topic (~/.alog/spaces) or this repo
   alog graph new <name> [--branch B] | list | use <g> | rename <g> <name> | forget <g>
@@ -138,6 +141,8 @@ func main() {
 		err = cmdFork(os.Args[2:])
 	case "mcp":
 		err = cmdMCP(os.Args[2:])
+	case "mode":
+		err = cmdMode(os.Args[2:])
 	case "space":
 		err = cmdSpace(os.Args[2:])
 	case "graph":

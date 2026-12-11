@@ -51,7 +51,7 @@ func cmdExtract(args []string) error {
 	verbose := fs.Bool("verbose", false, "also show what the model found but alog didn't keep")
 	dryRun := fs.Bool("dry-run", false, "print the decisions without saving them")
 	asJSON := fs.Bool("json", false, "print the decisions as JSON")
-	provider := fs.String("provider", "", "override the provider: auto, ollama or heuristic")
+	provider := fs.String("provider", "", "override the provider: auto or ollama")
 	model := fs.String("model", "", "override the Ollama model")
 	think := fs.Bool("think", false, "let the model reason first (slower)")
 	background := fs.Bool("background", false, "run quietly after a turn (used by alog itself)")
@@ -69,8 +69,11 @@ func cmdExtract(args []string) error {
 	if err != nil {
 		return err
 	}
+	config.WarnOnce(eng.Store.Dir(), cfg, os.Stderr)
 	if *provider != "" {
-		cfg.Extract.Provider = *provider
+		if cfg.Extract.Provider, err = config.Provider(*provider); err != nil {
+			return err
+		}
 	}
 	if *model != "" {
 		cfg.Extract.Model = *model
@@ -84,7 +87,9 @@ func cmdExtract(args []string) error {
 
 	if *background {
 		// Errors are logged, never shown: nobody is watching this process.
-		if err := extractBackground(eng, cfg, pos); err != nil {
+		// No local model is normal, not an error: the turn simply stays
+		// unextracted until `alog extract` runs with the model there.
+		if err := extractBackground(eng, cfg, pos); err != nil && !errors.Is(err, extract.ErrNoModel) {
 			eng.LogError(fmt.Errorf("decision extraction: %w", err))
 		}
 		return nil
@@ -130,6 +135,9 @@ func cmdExtract(args []string) error {
 			fmt.Printf("turn %d · %s · %s\n", n.Turn, short(e.Hash), engine.Truncate(engine.FirstLine(n.Prompt), 70))
 		}
 		res, err := extractOne(ctx, eng, cfg, e, n, !*dryRun)
+		if errors.Is(err, extract.ErrNoModel) {
+			return fmt.Errorf("%w. Start Ollama and pull %s, then run this again", err, cfg.Extract.Model)
+		}
 		if err != nil {
 			if *all {
 				fmt.Fprintf(os.Stderr, "  alog: %v\n", err)
@@ -141,9 +149,6 @@ func cmdExtract(args []string) error {
 			results = append(results, map[string]any{"snapshot": e.Hash, "turn": n.Turn, "session": n.Session,
 				"extractor": res.Extractor, "dropped": res.Dropped, "decisions": res.Decisions})
 			continue
-		}
-		if res.Note != "" {
-			fmt.Printf("  %s\n", "no model ("+res.Note+"), used the heuristic")
 		}
 		if len(res.Decisions) == 0 {
 			fmt.Println("  no decisions found")

@@ -2,7 +2,7 @@
 // other helpers from app.js. All remembered text is inserted as text.
 "use strict";
 
-const KIND = { idea: ["✦", "checkpoint"], decision: ["◆", "decision"], note: ["✎", "note"], code: ["⌥", "code snapshot"] };
+const KIND = { idea: ["✦", "checkpoint"], decision: ["◆", "decision"], note: ["✎", "note"], code: ["⌥", "code snapshot"], point: ["◈", "decision point"], aside: ["◌", "side topic"] };
 const MARK = { head: "◉", active: "●", inactive: "○" };
 const enc = encodeURIComponent;
 
@@ -33,6 +33,21 @@ const offLine = (id) => ["parked", "abandoned"].includes(lineOf(id));
 function tipsAt(id) {
   const b = g.data && g.data.branches;
   return ((b && b.branches) || []).filter((x) => x.tip === id);
+}
+// tipTags are the labels of the branches ending at a node: one label each,
+// or one "⎇ N branches" label when several end there (their names are in its
+// tooltip and in the details pane). A merged point's own line is history,
+// not a direction: it gets no label.
+const RANK = { selected: 0, live: 1, parked: 2, abandoned: 3 };
+function shownTips(id) {
+  return tipsAt(id).filter((b) => !isHistoryLine(b));
+}
+function tipTags(id) {
+  const bs = shownTips(id);
+  if (bs.length < 2) return bs.map(tipTag);
+  const best = bs.reduce((a, b) => (RANK[b.status] < RANK[a.status] ? b : a));
+  return [el("span", { class: `gtip gtip-${best.status}`, title: bs.map((b) => `“${b.name}”: ${b.status}`).join("\n") },
+    `⎇ ${bs.length} branches${best.status === "selected" ? " · selected" : ""}`)];
 }
 function tipTag(b) {
   return el("span", { class: `gtip gtip-${b.status}`, title: `branch “${b.name}”: ${b.status}${b.reason ? " — " + b.reason : ""}${b.implicit ? " (worked out from the tree)" : ""}` },
@@ -180,7 +195,7 @@ function forgetSpace(sp) {
   input.addEventListener("input", () => { go.disabled = input.value !== name; });
   const err = el("div", { class: "error", hidden: "" });
   const what = sp.graphs.length === 0 ? "This deletes the empty space."
-    : `This deletes its ${plural(sp.graphs.length, "graph", "graphs")} (${plural(nodes, "node", "nodes")}), their suggestions and every chat key.`;
+    : `This deletes its ${plural(sp.graphs.length, "graph", "graphs")} (${plural(nodes, "node", "nodes")}), and every chat key.`;
   const f = el("form", { class: "gform danger-box" },
     el("h1", {}, `Delete the space “${name}”?`),
     el("p", {}, `${what} Nothing can come back. Type the space's name to confirm.`),
@@ -245,20 +260,20 @@ function renderTree() {
   const d = g.data;
   const kids = {};
   for (const n of d.nodes) (kids[n.parent || ""] = kids[n.parent || ""] || []).push(n);
-  const sugg = {};
-  for (const s of d.suggestions) sugg[s.from] = (sugg[s.from] || 0) + 1;
 
   const row = (n) => {
     const st = statusOf(n.id);
     const by = n.decision && byOf(n.decision);
-    return el("a", { class: `gnode ${st}${n.kind === "decision" ? " gdec" : ""}${n.id === g.node ? " sel" : ""}`, href: graphPath(g.space, g.graph, n.id), "data-id": n.id },
+    return el("a", { class: `gnode ${st}${n.kind === "decision" ? " gdec" : ""}${replacedBy(n) || isSide(n) ? " gold" : ""}${n.id === g.node ? " sel" : ""}`, href: graphPath(g.space, g.graph, n.id), "data-id": n.id },
       el("span", { class: "mark", title: st === "head" ? "head" : st === "active" ? "on the active path" : "inactive" }, MARK[st]),
       el("span", { class: "kind k-" + n.kind, title: kindName(n.kind) }, kindIcon(n.kind)),
       el("span", { class: "t" }, n.title),
       by && el("span", { class: "badge by-" + by[2], title: by[1] }, by[0]),
-      ...tipsAt(n.id).map(tipTag),
+      ...tipTags(n.id),
       revisedIn(n) && el("span", { class: "badge inf", title: "a later decision replaced this one" }, "replaced"),
-      sugg[n.id] && el("span", { class: "badge dec", title: "decisions the local model suggests" }, `${sugg[n.id]} suggested`),
+      isPoint(n) && el("span", { class: "muted small" }, pointCount(n)),
+      isPoint(n) && pointBadges(n),
+      isAside(n) && el("span", { class: "badge pt-aside" }, "side topic"),
       el("span", { class: "time", title: fullFmt.format(new Date(n.created)) }, timeFmt.format(new Date(n.created))));
   };
   // A chain continues in place; a fork indents each branch.
@@ -278,6 +293,8 @@ function renderTree() {
       el("div", { class: "gname" }, el("a", { href: graphPath(g.space, g.graph) }, d.graph.name)),
       el("div", { class: "muted small" }, `${d.space.name} · ${plural(d.nodes.length, "node", "nodes")}`),
       d.nodes.length > 0 && el("div", { class: "legend" }, "◉ head  ● selected path  ○ other lines  ⎇ branch: solid live, dashed parked or abandoned"),
+      hasPoints() && el("div", { class: "legend pt-legend" }, "◈ decision point, never edited  ",
+        el("span", { class: "pt-key pt-key-rep" }, "⇢ merged into"), "  ", el("span", { class: "pt-key" }, "◌ side topic · option: beside the line, dimmed")),
       reviewBanner(d)),
     d.nodes.length > 0 && viewSwitch());
   setGraphView(view);
@@ -372,17 +389,17 @@ function showGraph() {
     flashView(),
     el("div", { class: "gactions" },
       (!head || head.kind !== "code") && button(head ? "New chat from the head" : "Start a chat", () => openChat(graphAPI("open")), "primary"),
-      button("Record a decision", () => addForm("decision")),
-      button("Pin a note", () => addForm("note")),
+      !isPoint(head) && button("Record a decision", () => addForm("decision")),
+      !isPoint(head) && button("Pin a note", () => addForm("note")),
       button("Forget graph…", () => forgetGraph(), "danger")),
   ];
   parts.push(el("h2", {}, "Head"));
   parts.push(head
     ? el("a", { class: "gcard", href: graphPath(g.space, g.graph, head.id) }, `${kindIcon(head.kind)} ${head.title}`)
     : el("p", { class: "muted" }, "Nothing remembered yet. A chat started here begins with no context."));
-  if (d.suggestions.length) {
-    parts.push(el("h2", {}, "Suggested decisions", el("span", { class: "hint" }, "  read by the local model from checkpoints; confirm the ones you really decided")));
-    parts.push(...d.suggestions.map(suggestionCard));
+  if (isPoint(head)) {
+    parts.push(el("p", { class: "muted small" }, pointCount(head) + ". Points are saved only when you ask for a checkpoint in a chat."));
+    parts.push(...(pointBranches(d) || []));
   }
   parts.push(el("p", { class: "muted small gnote" },
     "Claude's own memory across chats is outside alog. Turn it off in Claude's settings where keeping branches apart matters."));
@@ -398,8 +415,8 @@ async function showNode(id, quiet) {
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
   if (g.busy && quiet) return;
   const n = data.node, st = data.status, p = data.remembers;
-  const sugg = g.data.suggestions.filter((s) => s.from === n.id);
-  const meta = [kindName(n.kind), fullFmt.format(new Date(n.created)), n.source && `from ${n.source}`,
+  const pv = data.point;
+  const meta = [kindName(n.kind), (isPoint(n) || isAside(n)) && "never edited", fullFmt.format(new Date(n.created)), n.source && `from ${n.source}`,
     n.updated && `edited ${fullFmt.format(new Date(n.updated))}`, n.copied_from && `copied from ${n.copied_from}`].filter(Boolean);
   const parts = [
     el("div", { class: "head-row" },
@@ -409,6 +426,9 @@ async function showNode(id, quiet) {
         el("div", { class: "hash" }, n.id),
         followsLine(n)),
       el("span", { class: "actions" }, copyButton(() => nodeMarkdown(n), "Copy as Markdown"))),
+    ...(pv ? pointRelation(pv) : []),
+    isAside(n) && el("div", { class: "pt-rel" }, "A side topic the user asked to save: not a decision, and not part of the line. Nothing moved when it was saved."),
+    shownTips(n.id).length > 1 && el("div", { class: "pt-tips" }, el("span", { class: "muted small" }, "Branches ending here: "), shownTips(n.id).map(tipTag)),
     st === "inactive" && el("div", { class: "banner" },
       "Not on the active path. Only chats on a live branch through it can read it. Continue here (a new chat), Make active, or Explore from here (a new branch, leaving the head where it is)."),
     flashView(),
@@ -422,7 +442,7 @@ async function showNode(id, quiet) {
         await reload();
       }),
       n.kind === "code" && st !== "head" && button("Make active…", () => restoreStep(n, data.restore, false)),
-      button("Edit", () => editForm(n)),
+      !isPoint(n) && !isAside(n) && button("Edit", () => editForm(n)),
       button("Forget", () => forgetStep1(n, data.subtree), "danger")),
   ];
   if (n.summary) { parts.push(el("h2", {}, "Summary")); parts.push(el("div", { class: "summary" }, markdown(n.summary))); }
@@ -433,6 +453,7 @@ async function showNode(id, quiet) {
     if (prev) parts.push(el("p", { class: "small" }, "Replaces ", el("a", { href: graphPath(g.space, g.graph, prev.id) }, prev.title), "."));
     if (next) parts.push(el("p", { class: "small" }, "Replaced later by ", el("a", { href: graphPath(g.space, g.graph, next.id) }, next.title), "."));
   }
+  if (pv) parts.push(...pointSections(pv));
   if ((n.questions || []).length) {
     parts.push(el("h2", {}, "Open questions"));
     parts.push(el("ul", { class: "questions" }, n.questions.map((q) => el("li", {}, mdLine(q)))));
@@ -443,17 +464,6 @@ async function showNode(id, quiet) {
       g.space === "repo" && session.timeline
         ? el("a", { href: `#/s/${n.snapshot}`, class: "mono" }, `See the prompt, decisions and diff of snapshot ${short(n.snapshot)}`)
         : el("span", { class: "mono" }, `snapshot ${short(n.snapshot)}`)));
-  }
-  if (n.kind === "idea" || sugg.length) {
-    parts.push(el("h2", {}, "Suggested decisions",
-      el("span", { class: "hint" }, "  read from this checkpoint by the local model"),
-      n.kind === "idea" && session.suggest && el("span", { class: "actions" }, button(sugg.length ? "Look again" : "Look for decisions", async (b) => {
-        b.textContent = "Reading… (up to a minute)";
-        const r = await post(nodeAPI(n.id, "suggest"));
-        g.flash = { ok: r.suggestions.length ? `Found ${plural(r.suggestions.length, "possible decision", "possible decisions")}.` : "No decisions found in this checkpoint." };
-        await reload();
-      }, "small"))));
-    parts.push(...(sugg.length ? sugg.map(suggestionCard) : [el("p", { class: "muted small" }, "None. Decisions you confirm become decision nodes at the head.")]));
   }
   parts.push(el("section", { class: "sec" },
     el("h2", {}, "What it remembers",
@@ -479,6 +489,7 @@ function nodeMarkdown(n) {
     out.push("");
   }
   if ((n.questions || []).length) out.push("Open questions:", ...n.questions.map((q) => `- ${q}`), "");
+  if (isPoint(n)) out.push(...pointMarkdown(n), "");
   return out.join("\n").trimEnd() + "\n";
 }
 
@@ -505,30 +516,6 @@ function choiceCard(c, extra) {
     (c.rejected || []).map((r) => el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(r)))),
     c.evidence && el("div", { class: "row evidence" }, "from the conversation ", el("q", {}, c.evidence)),
     extra);
-}
-
-function suggestionCard(s) {
-  const from = g.data.nodes.find((n) => n.id === s.from);
-  const onPath = statusOf(s.from) !== "inactive";
-  return el("div", { class: "decision inferred" },
-    el("div", { class: "what" }, mdLine(s.choice.choice), el("span", { class: "tag" }, "suggested")),
-    (s.choice.rejected || []).map((r) => el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(r)))),
-    s.choice.why && el("div", { class: "row" }, "why ", el("b", {}, mdLine(s.choice.why))),
-    s.evidence && el("blockquote", { class: "evidence" }, "“", mdLine(s.evidence), "”"),
-    el("div", { class: "src" }, `${s.source ? s.source.replace(/^model:/, "") + " read this in " : "from "}`,
-      from ? el("a", { href: graphPath(g.space, g.graph, from.id) }, from.title) : s.from,
-      !onPath && " · that checkpoint is inactive, so make it active before confirming"),
-    el("div", { class: "gactions small" },
-      onPath && button("Confirm", async () => {
-        const r = await post(`/api/suggestion/${enc(g.space)}/${enc(g.graph)}/${enc(s.id)}/confirm`);
-        g.flash = { ok: `Recorded “${r.node.title}” as a decision at the head.` };
-        await reload();
-      }, "primary small"),
-      onPath && button("Edit and confirm", () => confirmForm(s), "small"),
-      button("Dismiss", async () => {
-        await post(`/api/suggestion/${enc(g.space)}/${enc(g.graph)}/${enc(s.id)}/dismiss`);
-        await reload();
-      }, "small")));
 }
 
 // ---------- new chats ----------
@@ -663,20 +650,6 @@ function addForm(kind) {
   ], "Pin", async (v) => done(await post(graphAPI("add"), { kind, parent: head, title: v.title, summary: v.summary })), back));
 }
 
-function confirmForm(s) {
-  g.busy = true;
-  detail.replaceChildren(form("Confirm a suggested decision", "Fix the wording if needed. It's recorded as your decision at the head.", [
-    { name: "choice", label: "Decided", value: s.choice.choice, required: true },
-    { name: "rejected", label: "Rejected", value: s.choice.rejected || [], lines: true },
-    { name: "why", label: "Why", value: s.choice.why },
-  ], "Confirm", async (v) => {
-    const r = await post(`/api/suggestion/${enc(g.space)}/${enc(g.graph)}/${enc(s.id)}/confirm`, { decision: { choice: v.choice, rejected: v.rejected, why: v.why } });
-    g.busy = false;
-    g.flash = { ok: `Recorded “${r.node.title}” as a decision at the head.` };
-    await reload();
-  }, () => { g.busy = false; g.node ? showNode(g.node) : showGraph(); }));
-}
-
 // ---------- code nodes: putting files back ----------
 
 function restoreStep(n, plan, andContinue) {
@@ -766,7 +739,7 @@ function forgetGraph(t) {
   const err = el("div", { class: "error", hidden: "" });
   const f = el("form", { class: "gform danger-box" },
     el("h1", {}, `Forget the graph “${name}”?`),
-    el("p", {}, `This deletes ${t.nodes === 0 ? "the empty graph" : t.nodes === 1 ? "its only node" : `all ${t.nodes} nodes`}, its suggestions and every chat key. Nothing can come back. Type the graph's name to confirm.`),
+    el("p", {}, `This deletes ${t.nodes === 0 ? "the empty graph" : t.nodes === 1 ? "its only node" : `all ${t.nodes} nodes`}, and every chat key. Nothing can come back. Type the graph's name to confirm.`),
     input, err,
     el("div", { class: "gactions" }, go, button("Cancel", () => { g.busy = false; t.back(); })));
   f.addEventListener("submit", async (ev) => {

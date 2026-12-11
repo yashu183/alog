@@ -2,7 +2,6 @@ package web
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +13,9 @@ import (
 )
 
 // graphServer is a web view with no project: memory graphs only.
-func graphServer(t *testing.T, suggest func(ctx context.Context, s *brain.Space, gid, nid string) ([]brain.Suggestion, error)) (*Server, http.Handler, string) {
+func graphServer(t *testing.T) (*Server, http.Handler, string) {
 	t.Helper()
-	s := &Server{Home: t.TempDir(), Suggest: suggest}
+	s := &Server{Home: t.TempDir()}
 	ln, err := s.Listen(0)
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +51,7 @@ func send(t *testing.T, h http.Handler, host, path string, body any, c call) (in
 }
 
 func TestGraphWritesNeedTheToken(t *testing.T) {
-	s, h, host := graphServer(t, nil)
+	s, h, host := graphServer(t)
 	ok := call{token: s.token}
 	for name, c := range map[string]call{
 		"no token":     {},
@@ -99,7 +98,7 @@ func TestGraphWritesNeedTheToken(t *testing.T) {
 // The user's example through the page: A → B → C, Continue from B, a chat
 // writes D. What it remembers, the seed and Forget all follow the paths.
 func TestGraphContinueEditForget(t *testing.T) {
-	s, h, host := graphServer(t, nil)
+	s, h, host := graphServer(t)
 	ok := call{token: s.token}
 	sp, _ := brain.NewSpace(s.Home, "ideas")
 	g, _ := sp.NewGraph("pricing", "")
@@ -193,44 +192,10 @@ func TestGraphContinueEditForget(t *testing.T) {
 	}
 }
 
-func TestGraphSuggestions(t *testing.T) {
-	fake := func(ctx context.Context, sp *brain.Space, gid, nid string) ([]brain.Suggestion, error) {
-		return sp.Suggest(gid, nid, []brain.Suggestion{{Choice: brain.Choice{Choice: "Charge per seat"}, Evidence: "We chose seats.", Source: "model:fake"}})
-	}
-	s, h, host := graphServer(t, fake)
-	ok := call{token: s.token}
-	sp, _ := brain.NewSpace(s.Home, "ideas")
-	g, _ := sp.NewGraph("pricing", "")
-	a, _ := sp.Add(g.ID, brain.Node{Title: "A", Summary: "We chose seats."})
-	b, _ := sp.Add(g.ID, brain.Node{Parent: a.ID, Title: "B", Summary: "marker-B"})
-
-	code, body := send(t, h, host, "/api/node/ideas/"+g.ID+"/"+a.ID+"/suggest", nil, ok)
-	if code != 200 || len(body["suggestions"].([]any)) != 1 {
-		t.Fatalf("suggest: %d %v", code, body)
-	}
-	sid := body["suggestions"].([]any)[0].(map[string]any)["id"].(string)
-	code, body = send(t, h, host, "/api/suggestion/ideas/"+g.ID+"/"+sid+"/confirm", map[string]any{"decision": map[string]any{"choice": "Charge per seat, bundles later"}}, ok)
-	if code != 200 || body["node"].(map[string]any)["parent"] != b.ID || body["node"].(map[string]any)["title"] != "Charge per seat, bundles later" {
-		t.Fatalf("confirm: %d %v", code, body)
-	}
-	if code, _ := send(t, h, host, "/api/suggestion/ideas/"+g.ID+"/"+sid+"/dismiss", nil, ok); code != http.StatusNotFound {
-		t.Fatalf("dismiss a confirmed suggestion: %d", code)
-	}
-
-	// Without a suggester, the action says it's unavailable.
-	s2, h2, host2 := graphServer(t, nil)
-	sp2, _ := brain.NewSpace(s2.Home, "ideas")
-	g2, _ := sp2.NewGraph("x", "")
-	n2, _ := sp2.Add(g2.ID, brain.Node{Title: "A", Summary: "s"})
-	if code, _ := send(t, h2, host2, "/api/node/ideas/"+g2.ID+"/"+n2.ID+"/suggest", nil, call{token: s2.token}); code != http.StatusNotImplemented {
-		t.Fatalf("suggest without a model: %d", code)
-	}
-}
-
 // Explore from here: a new live branch and a chat bound to it. The head and
 // the chat already at the head stay; the new chat writes to its branch.
 func TestGraphExplore(t *testing.T) {
-	s, h, host := graphServer(t, nil)
+	s, h, host := graphServer(t)
 	ok := call{token: s.token}
 	sp, _ := brain.NewSpace(s.Home, "ideas")
 	g, _ := sp.NewGraph("pricing", "")

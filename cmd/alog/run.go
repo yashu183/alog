@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"alog/internal/brain"
 	"alog/internal/config"
 	"alog/internal/engine"
 	"alog/internal/event"
@@ -149,6 +150,11 @@ func configure(eng *engine.Engine) {
 		eng.LogError(err)
 	}
 	eng.StepSnapshots = cfg.Snapshot == config.SnapshotStep
+	// Manual mode keeps code snapshots but distills no decisions from turns.
+	if home, err := brain.Home(); err == nil && homeMode(home) == config.ModeManual {
+		eng.OnTurnEnd = nil
+		return
+	}
 	eng.OnTurnEnd = func(hash string, _ record.Note) { startExtract(eng, hash) }
 }
 

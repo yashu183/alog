@@ -449,32 +449,6 @@ func TestBranchFromIsUnchanged(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Suggestions
-
-// Confirming a suggestion at the head moves the head's chats on main only:
-// a chat explored from the head stays at its own branch's tip.
-func TestConfirmedSuggestionsMoveOnlyMainsChats(t *testing.T) {
-	s, g, m := recordedDemo(t)
-	k1 := mustKey(t, s, g.ID, m["D"].ID)
-	x, kx := explore(t, s, g.ID, m["D"].ID, "x")
-	list, err := s.Suggest(g.ID, m["D"].ID, []Suggestion{{Choice: Choice{Choice: "Charge per seat"}, Evidence: "we'll charge per seat"}})
-	if err != nil || len(list) != 1 {
-		t.Fatalf("suggest: %v %v", list, err)
-	}
-	dec, err := s.ConfirmSuggestion(g.ID, list[0].ID, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := addAs(t, s, g.ID, k1, "after"); n.Parent != dec.ID {
-		t.Fatal("main's chat didn't follow the confirmed decision")
-	}
-	if n := addAs(t, s, g.ID, kx, "on x"); n.Parent != m["D"].ID || tipOf(t, s, g.ID, x) != n.ID {
-		t.Fatal("the explored chat followed main's decision")
-	}
-	consistent(t, s, g.ID)
-}
-
-// ---------------------------------------------------------------------------
 // Code turns
 
 func TestCodeTurnsFollowTheirBranch(t *testing.T) {

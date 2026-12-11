@@ -3,6 +3,7 @@ package extract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -124,31 +125,19 @@ func TestAvailable(t *testing.T) {
 	}
 }
 
-func TestRunAutoFallsBackToHeuristic(t *testing.T) {
+// Without the local model, auto finds no decisions and says why: there is no
+// keyword fallback any more.
+func TestRunAutoWithoutTheModelFindsNothing(t *testing.T) {
 	c := config.Default().Extract
 	c.URL = "http://127.0.0.1:1" // nothing listens here
 	res, err := Run(context.Background(), c, sample)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Extractor != HeuristicSource || res.Note == "" {
-		t.Errorf("result = %+v", res)
+	if !errors.Is(err, ErrNoModel) || len(res.Decisions) != 0 || res.Extractor != "" {
+		t.Errorf("result = %+v, err = %v", res, err)
 	}
 
 	c.Provider = config.ProviderOllama
 	if _, err := Run(context.Background(), c, sample); err == nil {
 		t.Error("provider ollama should fail when ollama is down")
-	}
-}
-
-func TestHeuristic(t *testing.T) {
-	ds := FromHeuristic(sample)
-	if len(ds) != 1 {
-		t.Fatalf("got %+v", ds)
-	}
-	d := ds[0]
-	if d.What != "I'll keep the counters in memory instead of Redis" || d.Why != "because you asked to keep it simple" || d.Source != HeuristicSource {
-		t.Errorf("decision = %+v", d)
 	}
 }
 

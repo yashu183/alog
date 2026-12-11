@@ -25,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 
-	"alog/internal/brainmcp"
 	"alog/internal/engine"
 	"alog/internal/history"
 	"alog/internal/index"
@@ -43,9 +42,6 @@ type Server struct {
 	Eng *engine.Engine
 	// Home is alog's own directory, holding the ideation spaces.
 	Home string
-	// Suggest reads the decisions in a checkpoint with the local model. Nil
-	// turns the "Look for decisions" action off.
-	Suggest brainmcp.Suggester
 
 	port  string // set by Listen, for the Host check
 	token string // set by Listen, required on every POST
@@ -132,7 +128,7 @@ func (s *Server) checkWrite(r *http.Request) error {
 
 // apiSession tells the page what this server shows, and the write token.
 func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"token": s.token, "timeline": s.Eng != nil, "suggest": s.Suggest != nil}
+	out := map[string]any{"token": s.token, "timeline": s.Eng != nil}
 	if s.Eng != nil {
 		out["project"] = s.Eng.Store.Root
 		out["name"] = filepath.Base(s.Eng.Store.Root)

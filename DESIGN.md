@@ -225,8 +225,8 @@ In order of preference:
    - A rejected option is kept only if the quoted sentence really weighs two options.
    - Inferred decisions carry `source` (`model:<name>`) and replace earlier inferred ones on a re-run.
      Decisions the agent logged itself are never touched.
-3. No model available: a heuristic keeps sentences with choice cues ("instead of", "I'll use"…), with `source: heuristic`.
-   The agent's final message is always stored as the summary.
+3. No model available: nothing is inferred, and the turn stays unextracted, so `alog extract` can read it
+   once the model is there. The agent's final message is always stored as the summary.
 
 Settings live in `.alog/config.json`:
 
@@ -235,7 +235,113 @@ Settings live in `.alog/config.json`:
              "think": true, "timeout_seconds": 180, "background": true}}
 ```
 
-`provider`: `auto` (the model if Ollama has it, else the heuristic), `ollama`, `heuristic` or `off`.
+`provider`: `auto` (the model if Ollama has it, else nothing), `ollama` or `off`. The keyword heuristic that
+`auto` used to fall back to was removed: an old `"provider": "heuristic"` loads as `auto`, with a warning
+shown once.
+
+## Modes
+
+`~/.alog/config.json` holds `"mode": "auto" | "manual"` (default `auto`), set with `alog mode auto|manual`.
+Only alog's home config sets it.
+
+- **auto:** today's behaviour. Claude checkpoints and decides as it goes, and Claude Code's hooks capture each turn.
+- **manual:** nothing is saved until the user asks for a checkpoint. Each checkpoint is a decision point (below).
+  - **MCP:** `checkpoint` takes a delta (add, modify, remove, questions, base, intent, branch name) and calls
+    `SavePoint`. `decide` isn't offered, and neither is `log_decision` in projects. The mode is read when the
+    MCP server starts.
+  - **Instructions:** save only on an explicit request. Send `alternative` only on the user's explicit words
+    ("keep this as an alternative"), never inferred. Any other change, however big, is just a change. Claude always offers a
+    checkpoint at the end of a reply that moved something saveable (a decision, options, an open question, a side
+    topic), and never when nothing moved. Desktop chat offers it as the line "alog: Checkpoint · Skip". Claude
+    Code offers it with AskUserQuestion ("Checkpoint" / "Skip"), and saves at once when the user says "checkpoint".
+  - **Keyless first checkpoint:** a chat with no key (a new Desktop chat, a Code session with no folder) sends
+    its first checkpoint without a key and with `graph` (a short name). alog starts that graph in the "Chats"
+    space and returns the chat's key. Nothing is created before the user confirms a checkpoint.
+  - **Claude Code hooks:** no turn is captured or distilled. The project's per-turn extraction is off, and its
+    code snapshots go on. SessionStart gives the session a chat key on its folder's decision graph and prints
+    that graph's context as `additionalContext`. UserPromptSubmit adds a short reminder to offer a checkpoint,
+    because instructions read once at the start fade over a long session.
+  - **Decision graph:** one per folder (the alog project root, else the folder), named "Decisions", in the
+    home space named after the folder. `~/.alog/decision-graphs.json` maps folders to graphs and sessions to
+    keys, so a resumed, cleared or compacted session keeps its key, and a new session starts at the selected
+    direction. It is never in the project's code space (`.alog/brain`), so git branches, rewinds and code
+    turns never touch it. A graph of that name the index doesn't hold is never taken over: the new one is
+    "Decisions (2)". A session with no folder (Desktop Code tab scratch folders, the home folder) gets no key,
+    and its first confirmed checkpoint starts a graph in "Chats".
+- Claude Desktop and Claude Code read alog's instructions only when a session starts, so `alog mode` asks
+  for a restart of both after a change.
+
+## Decision points (manual mode)
+
+A **point** (`kind: "point"`, `schema: 1`) is the complete state of the decisions at one checkpoint the user
+asked for. One point read on its own says where things stand, so a chat needs no ancestor to know what holds.
+
+```json
+{"id": "n…", "parent": "n…", "kind": "point", "schema": 1, "title": "…", "summary": "…",
+ "decisions": [{"id": "d…", "topic": "Pricing", "choice": "$29/month", "why": "…", "rejected": ["$15"],
+                "by": "user"}],
+ "open_questions": [{"id": "q…", "text": "Usage-based trial?"}],
+ "supersedes": "n… (optional)", "created": "…"}
+```
+
+- **Claude proposes, alog decides.** A checkpoint (`brain.SavePoint`) carries only a delta against the chat's
+  current point: decisions to add (no id), modify (by id) or remove (by id), and questions to add, reword or
+  resolve. `base` names the point the delta was written against.
+- **Merge:** start from the current point, apply the changes, then the explicit removals, then the additions.
+  A decision or question the delta doesn't name is kept. Every id must be the current point's, named once, or
+  the whole delta is refused. New ids come from alog (`d…`, `q…`). A modified decision keeps its id.
+- **Placement**, never chosen by Claude:
+  - nothing new (including a decision added again just as it is): no point is written;
+  - the chat's first point: under its tip (a root in an empty graph);
+  - only additions, or questions added, reworded or resolved: a child of the current point;
+  - a decision modified or removed, with or without additions: a **copy** of the point where that decision
+    was first set (going back from the current point, the last point that still holds it; the earliest such
+    point when several decisions change). The copy is that point's child, holds the change and everything
+    saved since (points are complete), and has `supersedes` set to the current point. The current point and
+    the points between it and the copied point are **merged** into the copy and stay as history;
+  - a change of a decision first set in the current point needs no copy: a child of the current point.
+- **Merged points aren't branches.** Working out branches from the tree skips a leaf that a copy supersedes,
+  so a merge never adds a branch (`derive`). Graphs whose branches were recorded before keep any such record.
+- **Writes** go on the chat's bound branch: its tip moves (to the copy for a merge), and the head only when
+  that branch is selected. Parked, abandoned, retired, unbound-and-behind chats are refused as for any write.
+  A graph with nodes but no branch records gets its branches recorded first.
+- **Stale and retried saves:** a delta whose `base` isn't the current point is refused as stale, unless it
+  changes nothing against the current point. Then it's a retry of a save that already happened and reports
+  "unchanged". Concurrent saves are serialized by the space lock, so one wins and the rest are stale or unchanged.
+- **Catch-up (same direction only):** a chat bound to an open branch whose tip is behind that branch's latest
+  point (another session saved first) gets a `CatchUpError`. alog moves only that chat's tip to the latest point
+  and writes no node, branch or binding. The delta is not applied, and the MCP reply carries the latest context
+  for Claude to work the change out again. Resending the old delta is refused as stale, so a stale session can't
+  bring back what a replacement changed or removed. The same applies to a chat that started on an empty graph,
+  while the graph has a single line. There is no catch-up for unbound chats on other lines, parked, abandoned
+  or retired chats, across branches, or when the latest node isn't a point: those keep their existing errors.
+- **Where a point came from:** a copy records `supersedes` (the latest point it merges). Every other point
+  came from its parent.
+- **Points are never edited** (`Edit` refuses them) and only `SavePoint` writes them. The superseded point stays
+  exactly as it was. Writing a point marks the space as format 3, before the node, so an older binary refuses
+  the space instead of reading points as ideas.
+- **Branches only on request.** alog never starts a branch by itself: a change of any decision (the audience
+  too, or most of them at once) is a copy as above. Only `intent: "alternative"` (the user asked to keep this
+  as an alternative) starts a new live branch at the current point, saves the new point there as its child and
+  binds the chat to it, all in one branches.json write. The original branch, its tip, the selected branch and
+  the head are untouched. The branch is named after the first decision changed or added unless a name is
+  given. `intent: "replace"` from older clients is a plain change.
+- **Beside the line** (also only on the user's request), neither ever a branch (`derive` skips them as leaves):
+  - **Aside** (`kind: "aside"`, `intent: "aside"`): a side topic that isn't a decision here, e.g. "explain
+    vertical slicing" in a chat deciding a multi-tenant architecture. A title and a summary, no decisions, a
+    child of the chat's tip. Nothing moves: chat, branch and head stay. Never edited, only SavePoint writes one.
+  - **Options** (`options`, 2 to `MaxOptions`, sent alone): what Claude laid out. Each is a complete point
+    (`option: true`), the current point merged with that option's changes, as Claude's proposal (`by: "agent"`
+    unless set), a child of the current point. Nothing moves. All are checked before any is written.
+  - **Pick** (`pick`: an option at the current point): the chat and its branch (and the head when selected)
+    move onto it in one write (`advance`). Changes sent with the pick then apply after it as usual. The options
+    not picked stay beside the line.
+  - The context lists, under the current point, its options not picked yet (with ids and what each adds or
+    changes) and its asides. The web view draws both dimmed and dashed, with "option", "option · picked" and
+    "side topic" badges.
+- **Context** shows the latest point on the path in full, with the ids a checkpoint names. Earlier points say
+  their decisions are carried into it. The fingerprint covers point content, and paths without points keep
+  their fingerprints.
 
 ## Hiding secrets
 
@@ -297,7 +403,8 @@ A ── B ── C        (inactive: not on the path)
 
 Forgetting a node removes all of its content from disk:
 
-- **Ideation:** the node files, the chat keys of chats at those nodes, and the suggestions read from them.
+- **Ideation:** the node files and the chat keys of chats at those nodes. A `suggestions.json` left by the
+  removed suggested-decisions feature is deleted too, since it may quote them.
 - **Code:** everything that recorded those turns.
   - **Which snapshots belong to a code node.** The shadow history is one straight line of full snapshots.
     Walking it oldest first, a commit belongs to the code node of the turn before it: the turn's own commit and the
@@ -373,10 +480,7 @@ A context pack is what a new chat receives: Markdown built from the path, root f
     - In the context it shows "Replaced by #N", and the new one shows "Revises #M".
     - "Current" means not revised by a later decision on the path, so going back to an old choice is a revision too.
     - `revises` is an informational link: parents, the head, the active path and fingerprints work as before.
-  - The local model can also *suggest* decisions from checkpoint summaries, which you confirm in the UI.
-    - It isn't asked when the chat recorded decisions since its previous checkpoint: the chat captures them itself.
-    - Suggestions that repeat a current decision are dropped. The title isn't given to the model.
-    - Project framing and sentences about earlier decisions aren't decisions.
+  - Decisions come only from the chat's own `decide` calls: a checkpoint is never read for decisions.
 - **New chat from a node:** `alog open [node]` moves the head there and opens `claude://claude.ai/new?q=<seed>`.
   Desktop prefills the message, and you review it and send.
   - The seed is the context pack plus the chat key, when it fits in 12,000 characters.
@@ -406,6 +510,17 @@ A context pack is what a new chat receives: Markdown built from the path, root f
   - The right side shows the node, and **What it remembers**: the context pack a chat continuing from it would get, with the path and the fingerprint.
   - For an inactive node this is a *preview* (`Space.Preview`), shown only to the user. Chats still get context only through `Context`, which refuses inactive nodes.
   - The actions are Continue here, Make active, Edit and Forget, plus Record a decision and Pin a note at the head, and New space / New graph / Forget graph.
+- **Decision points** (`internal/web/points.go`, `static/points.js`):
+  - On the canvas a point is a ◈ card with its decision and open-question counts. Besides the tree edges,
+    a dashed orange "merged into" arrow joins the latest merged point to its copy. Merged points are drawn as
+    history (faded, with a "merged" badge). An alternative is an ordinary fork: its branch starts at the point
+    it was kept from, with a solid edge.
+  - The node API adds `point` for a point: for a copy, the point copied and the points merged; its predecessor (the merged point, or its parent point) and the relation, every decision marked new, changed (with what it was) or unchanged,
+    the decisions removed and questions resolved since the predecessor, each decision's history along the
+    point's line, and the copy it was merged into.
+  - A point has no Edit action. The graph overview lists the branches and how each started (alternative,
+    explore…). Record a decision and Pin a note are hidden when the head is a point, and the API
+    refuses adding after a point: the chat's next checkpoint builds on the point it stands at.
 - **Continue here** moves the head, issues a chat key and returns the `claude://` link and the seed.
   - The page shows them as an "Open in Claude Desktop" link and a "Copy the first message" button. The browser needs the user's click to open the link.
   - From a code node it puts the files back first (after confirmation) and opens a Claude Code session instead.
@@ -419,16 +534,12 @@ A context pack is what a new chat receives: Markdown built from the path, root f
   - Forget sends the ids it listed to the user. If the subtree changed since, it's refused (409) and the page shows the new list.
   - Forgetting a node is two steps: the list of what goes, then typing `forget`. Forgetting a graph needs its name typed.
 
-### Suggested decisions
+### Suggested decisions (removed)
 
-- After each MCP `checkpoint`, the local model reads the checkpoint in the background and proposes the decisions the user made. The page also has **Look for decisions** on any checkpoint.
-  - It uses the extract settings: the project's `.alog/config.json` for a repo space, else `~/.alog/config.json`.
-  - There's no heuristic fallback: a summary's sentences are mostly ideas, so pattern-matching would only add noise. Without the model there are simply no suggestions.
-- As with turns, each proposal must point at a real sentence of the checkpoint, which is kept as evidence. Rejected options are kept only when that sentence weighs two options.
-- **Suggestions live apart from the nodes**, in the graph's `suggestions.json`, so nothing unconfirmed is ever in a context.
-  - **Confirm** (optionally edited) adds a decision node at the head and removes the suggestion.
-  - It's allowed only while the suggestion's checkpoint is on the active path: a suggestion read from an inactive branch would carry that branch's content into the active one.
-  - **Dismiss** deletes it. Forgetting a node deletes the suggestions read from it.
+The local model used to read each checkpoint and propose decisions (`suggestions.json`, the **Look for
+decisions** panel, `extract.confirm`, added at once by default). It was removed: in auto mode decisions come
+only from Claude's `decide` calls, and in manual mode from the checkpoints the user asks for. The safety net
+for decisions Claude forgets to record is gone, by the user's choice.
 
 ## Branches: competing decision paths (phases 1 and 2 built)
 
@@ -467,7 +578,7 @@ A ── B ── C ── E        branch "agency"     (live)
 | `abandoned` | ruled out, with your reason if you gave one | refused | dashed and faded, reason at the tip |
 
 - **The head stays the selected branch's tip.** Everything that means "the graph's current state" keeps
-  meaning that: `alog context` without a key, suggestions, the Memory overview.
+  meaning that: `alog context` without a key, the Memory overview.
 - A node is **active** when any live or selected branch passes through it. (`IsActive` and the code-session
   guard still mean the head's line: the project's files are the head's, so only that line can take code.)
 
@@ -512,8 +623,6 @@ A ── B ── C ── E        branch "agency"     (live)
   the branch selected before keep writing to it, now `live`, without moving the head.
 - **Retired** chats (`retired_chats` in `branches.json`) never write or read again: Continue from, Make active
   and `branch_from` retire the chats they leave, so those keep today's "this chat stops saving".
-- **Confirmed suggestions** go on the selected branch, and move only its chats (bound to it, or unbound at
-  the head). A chat explored from the same node stays on its own branch.
 - **Code turns** are bound to a branch too, by id, in the session record (`branch` in the session's state).
   - A session's first turn binds it to the selected branch. A session from before bindings binds to the
     selected branch while its node is on the head's line, else to the one branch ending at its node.
@@ -652,7 +761,7 @@ Nothing existing is migrated. One file is added, and one field is added to `grap
   - **Then each missing tip:** `alog branch resolve --repoint <branch> <node>` or `--drop <branch>` (the selected
     branch can only be repointed). Refused while the head is unresolved, so fixing a tip never moves the head silently.
   - **No resolution deletes or edits a node.**
-  - Until it's resolved, every write that could move the head is refused: chat and CLI writes, suggestions,
+  - Until it's resolved, every write that could move the head is refused: chat and CLI writes,
     copies, Make active, Continue from, and branch changes. Reads keep working.
   - **Code turns are still kept** during review: the turn happened, so its node is written off the head,
     and the head waits for you.
@@ -724,7 +833,7 @@ and visible:
 1. ✅ **Core:** event format, shadow repo, per-turn commits with the prompt, git notes, `init` / `event` / `log`
 2. ✅ **Claude Code adapter:** `alog install claude-code` / `alog hook claude-code`; each turn records the project's git branch and HEAD (`git_before` / `git_after`)
 3. ✅ **`alog show [ref]`** (prompt, decisions, summary, steps rebuilt from events, git, diff) and **`alog why <file>[:line[-end]]`** (blame on the shadow repo against the file on disk, grouped by snapshot, then the note)
-4. ✅ **Decision extraction** (`alog extract`, background after each turn, local model with exact-sentence evidence, heuristic fallback) and **hiding secrets** before anything is stored
+4. ✅ **Decision extraction** (`alog extract`, background after each turn, local model with exact-sentence evidence; the heuristic fallback was removed later) and **hiding secrets** before anything is stored
 5. ✅ **`alog run -- <cmd>`** wrapper for any agent, **Cursor adapter**, **MCP `log_decision` server** (`alog mcp`)
 6. ✅ **`alog rewind`** (saved first, undoable) / **`alog fork`** (git worktree + snapshot), **flags for actions outside the project**, the **`"snapshot": "step"`** setting with `turn.step` references
 7. ✅ **Search index** (`.alog/index.json`, incremental, JSON instead of SQLite) with **`alog search`**, and the **`alog web`** timeline

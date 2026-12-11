@@ -1,5 +1,5 @@
 // Package extract infers the decisions an agent made in a turn from what it
-// wrote, using a local model (Ollama) or, without one, a simple heuristic.
+// wrote, using a local model (Ollama).
 //
 // Every inferred decision carries the sentence it came from (evidence), and
 // decisions whose evidence isn't really in the turn's text are dropped: small
@@ -18,9 +18,8 @@ import (
 // Result is the outcome of extracting one turn.
 type Result struct {
 	Decisions []event.DecisionPayload
-	Extractor string    // "model:<name>" or "heuristic"
+	Extractor string    // "model:<name>"
 	Dropped   []Dropped // model decisions dropped for missing evidence
-	Note      string    // why a fallback was used, if one was
 }
 
 // Run extracts decisions from in using the configured provider.
@@ -29,11 +28,11 @@ func Run(ctx context.Context, c config.Extract, in Input) (Result, error) {
 	switch c.Provider {
 	case config.ProviderOff:
 		return Result{}, fmt.Errorf("extraction is off in .alog/%s", config.FileName)
-	case config.ProviderHeuristic:
-		return Result{Decisions: FromHeuristic(in), Extractor: HeuristicSource}, nil
 	case config.ProviderAuto:
+		// No model, no decisions: the turn stays unextracted, so a later
+		// `alog extract` can read it once the model is there.
 		if err := o.Available(ctx); err != nil {
-			return Result{Decisions: FromHeuristic(in), Extractor: HeuristicSource, Note: err.Error()}, nil
+			return Result{}, fmt.Errorf("%w: %v", ErrNoModel, err)
 		}
 	}
 	// ollama, or auto with the model available

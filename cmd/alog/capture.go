@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,17 +24,34 @@ import (
 
 // handleOrCapture records a Claude Code event in its alog project, or, when
 // the session's folder isn't one, queues the turn for the memory graph.
+//
+// In manual mode no turn is captured or distilled: a session start gets its
+// key on the folder's decision graph instead, and a project still records
+// its code snapshots.
 func handleOrCapture(ev event.Event) error {
 	target := ev.Cwd
 	if target == "" {
 		target, _ = os.Getwd()
 	}
-	if _, err := store.Find(target); !errors.Is(err, store.ErrNotInitialized) {
-		return handle(ev, "")
-	}
 	home, err := brain.Home()
 	if err != nil {
 		return err
+	}
+	if homeMode(home) == config.ModeManual {
+		var errs []error
+		switch ev.Kind {
+		case event.SessionStart:
+			errs = append(errs, manualSessionStart(home, ev, os.Stdout))
+		case event.Prompt:
+			errs = append(errs, hookContext(os.Stdout, "UserPromptSubmit", capture.ManualReminder))
+		}
+		if _, err := store.Find(target); !errors.Is(err, store.ErrNotInitialized) {
+			errs = append(errs, handle(ev, ""))
+		}
+		return errors.Join(errs...)
+	}
+	if _, err := store.Find(target); !errors.Is(err, store.ErrNotInitialized) {
+		return handle(ev, "")
 	}
 	queued, err := capture.Handle(home, ev)
 	if err != nil {
@@ -43,6 +62,36 @@ func handleOrCapture(ev event.Event) error {
 		startCaptureWork(home, ev.Agent, ev.Session)
 	}
 	return nil
+}
+
+// homeMode is the mode in alog's home config: auto unless it says manual.
+func homeMode(home string) string {
+	cfg, err := config.Load(home)
+	if err != nil {
+		return config.ModeAuto
+	}
+	return cfg.Mode
+}
+
+// manualSessionStart hands a Claude Code session its key on its folder's
+// decision graph, as SessionStart context Claude reads.
+func manualSessionStart(home string, ev event.Event, w io.Writer) error {
+	start, err := capture.StartManual(home, ev)
+	if err != nil {
+		logCaptureError(home, err)
+		return err
+	}
+	return hookContext(w, "SessionStart", start.Context)
+}
+
+// hookContext writes text as context Claude Code adds for a hook event.
+func hookContext(w io.Writer, hookEvent, text string) error {
+	out := json.NewEncoder(w)
+	out.SetEscapeHTML(false)
+	return out.Encode(map[string]any{"hookSpecificOutput": map[string]string{
+		"hookEventName":     hookEvent,
+		"additionalContext": text,
+	}})
 }
 
 // startCaptureWork turns the session's queued turns into memory in a

@@ -368,3 +368,64 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .gn.inactive.line-live.gn-dec { border-left: 3px solid var(--accent); }
 .gn.line-abandoned { opacity: .7; }
 .banner ul { margin: 6px 0; padding-left: 18px; }
+
+/* ---------- decision points (manual mode) ---------- */
+.gn.gn-point { border-left: 3px solid var(--accent); padding-left: 10px; }
+.gn .kind.k-point, .gnode .kind.k-point { color: var(--accent); }
+.gn.inactive.gn-point { border-left: 3px dashed var(--faint); }
+.gn.inactive.line-live.gn-point { border-left: 3px solid var(--accent); }
+.gn.gn-old { background: var(--raised); border-left-color: var(--warn); border-left-style: dashed; }
+.gn.gn-old .t { color: var(--muted); }
+.gnode.gold .t { color: var(--muted); }
+.badge.pt-old { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.badge.pt-rep { color: var(--warn); border-color: var(--warn); background: transparent; }
+.badge.pt-new { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+.badge.pt-chg { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.badge.pt-del { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
+.gedges .link { fill: none; stroke-width: 1.75; }
+.gedges .link.rep { stroke: var(--warn); stroke-dasharray: 6 4; }
+.gedges marker.rep path { fill: var(--warn); }
+.pt-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.pt-key-rep { color: var(--warn); }
+.pt-rel { font-size: 12.5px; margin-top: 4px; color: var(--muted); }
+.pt-rel-rep { color: var(--warn); }
+.pt-rel a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.banner.pt-history { border-color: var(--warn); }
+.decision.pt-dec { padding: 9px 12px; }
+.decision.pt-new { border-left-color: var(--ok); }
+.decision.pt-changed { border-left-color: var(--warn); }
+.decision.pt-gone { border-left-color: var(--danger); background: var(--raised); box-shadow: none; }
+.decision.pt-gone .what { color: var(--muted); font-weight: 500; }
+.pt-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.pt-topic { font-weight: 600; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
+.pt-id { margin-left: auto; color: var(--faint); font-size: 11px; }
+.pt-was s, .pt-qs s { color: var(--muted); }
+.pt-hist { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 12.5px; }
+.pt-hist ol { margin: 2px 0 0; padding-left: 1.4em; }
+.pt-hist li { color: var(--muted); }
+.pt-hist li.cur { color: var(--text); font-weight: 500; }
+.pt-sub { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
+.pt-qs { margin: 0; padding-left: 1.4em; }
+.pt-qs li { margin: 3px 0; }
+.pt-qs .badge { margin-left: 6px; }
+.pt-resolved { list-style: none; padding-left: .4em; color: var(--muted); }
+.pt-branches { list-style: none; margin: 0; padding: 0; }
+.pt-branches li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.gn .pt-corner { position: absolute; right: 10px; bottom: -10px; display: flex; gap: 4px; }
+.gn .pt-corner:empty { display: none; }
+.gn .pt-corner .badge { line-height: 18px; background-color: var(--panel); }
+.gn .pt-corner .badge.pt-old { background: var(--warn-soft); }
+.gnode .badge.pt-old, .gnode .badge.pt-rep { margin-left: 4px; }
+.pt-tips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; }
+
+/* The head: a green left border; opened (clicked), a full green border. */
+.gn.head { box-shadow: var(--shadow); border-color: var(--line); border-left: 3px solid var(--ok); padding-left: 10px; }
+.gn.head.sel { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
+
+/* Beside the line: side topics and options nobody picked. */
+.gn.gn-side { background: var(--raised); border-style: dashed; opacity: 0.78; }
+.gn.gn-side .t { color: var(--muted); }
+.gn.gn-side.sel { opacity: 1; }
+.badge.pt-opt { color: var(--accent); border-color: var(--accent); background: transparent; }
+.badge.pt-aside { color: var(--muted); border-color: var(--line); background: var(--raised); }
+.gnode .badge.pt-opt, .gnode .badge.pt-aside { margin-left: 4px; }

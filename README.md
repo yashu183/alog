@@ -185,6 +185,14 @@ alog node forget <id>                        # deletes it and everything under i
 alog install claude-desktop        # then restart Claude Desktop
 ```
 
+The alog skill (`plugin/skills/alog-memory/SKILL.md`) makes Claude offer "Checkpoint · Skip" in Desktop chats. Desktop lists
+plugins installed for Claude Code, so install it as one from this repo, then restart Desktop:
+
+```bash
+claude plugin marketplace add /path/to/decision-log
+claude plugin install alog@alog
+```
+
 - **Start a graph:** in any chat, say *"start a new alog graph called pricing in my Startup ideas space"*.
   - Claude then saves checkpoints as the idea moves forward, and records your decisions.
 - **Go back:** say *"go back to the seat-pricing point"*.
@@ -205,9 +213,22 @@ alog install claude-desktop        # then restart Claude Desktop
   From a code node, the files go back first (it lists them and asks) and a new Claude Code session opens instead.
 - **Make active**, **Edit** (the old text isn't kept), and **Forget** (it lists everything that goes, then asks you to type `forget`).
 - **Record a decision** or **Pin a note** at the head.
-- **Suggested decisions:** after each checkpoint, the local model (Ollama) reads it and proposes the decisions you made.
-  - Each one quotes the sentence it came from. Nothing reaches a chat until you confirm it.
-  - Confirming adds a decision at the head. It's only allowed while that checkpoint is on the active path.
+
+### Auto and manual modes
+
+`alog mode` shows how conversations are saved, and `alog mode auto|manual` changes it (in `~/.alog/config.json`):
+
+- **auto** (the default): Claude saves checkpoints and decisions as you go, and Claude Code's hooks capture each turn.
+- **manual:** nothing is saved until you say "checkpoint". Claude offers one whenever a reply moves something
+  (a line "alog: Checkpoint · Skip" in Claude Desktop chat, "Checkpoint" / "Skip" buttons in Claude Code). A chat
+  or session with no graph yet starts one in the "Chats" space at its first checkpoint, so you never say "use alog". Each checkpoint is a decision point holding every current
+  decision. alog decides where it goes: additions follow the last point, and a change copies the point where
+  that decision was set, merging everything since (the merged points stay as history). A branch starts only
+  when you say "keep this as an alternative". Side topics ("save this" after a detour to learn something) and
+  options Claude laid out are saved beside the line, and picking an option moves the line onto it. Each folder
+  gets one "Decisions" graph that every Claude Code session in it shares. Code snapshots go on as before.
+
+Restart Claude Desktop and any open Claude Code sessions after changing it: they read alog's instructions only when they start.
 
 ## Decisions, inferred automatically
 
@@ -215,7 +236,7 @@ After each turn, alog asks a local model what the agent decided, using the agent
 It runs in the background, so the agent is never slowed down.
 
 ```bash
-ollama pull qwen3:8b         # once (5 GB); without it alog falls back to a simple heuristic
+ollama pull qwen3:8b         # once (5 GB); without it no decisions are inferred
 alog show                    # ◦ inferred decisions, each with the sentence it came from
 alog extract 7 --dry-run     # try it on one turn without saving
 alog extract --all           # fill in turns recorded before the model was set up

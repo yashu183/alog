@@ -12,7 +12,7 @@ import (
 )
 
 func TestDeleteSpace(t *testing.T) {
-	s, h, host := graphServer(t, nil)
+	s, h, host := graphServer(t)
 	ok := call{token: s.token}
 	sp, err := brain.NewSpace(s.Home, "SaaS from scratch")
 	if err != nil {

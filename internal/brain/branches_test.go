@@ -985,7 +985,7 @@ func TestNewerFormatIsRefused(t *testing.T) {
 		t.Fatalf("format marker %q", data)
 	}
 	_ = g
-	if err := os.WriteFile(s.formatPath(), []byte("3\n"), 0o644); err != nil {
+	if err := os.WriteFile(s.formatPath(), []byte("4\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := OpenSpace(s.Dir); !errors.Is(err, ErrNewerFormat) {

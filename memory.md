@@ -689,3 +689,105 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - User decisions: Explore on a graph captured from Claude Code opens a Claude Code session, tracked on the explored branch of the same graph. Desktop-made graphs still open a Desktop chat. The duplicate graph must never be created.
 - The capture hook adopts a known chat key from a session's first prompt. A turn where Claude saved with alog's checkpoint, decide or new_graph tools isn't captured again.
 - The Code link uses the session's folder when it still exists, else no folder (scratch workspaces are deleted with their session). Whether Claude Desktop accepts claude://code/new with no folder is unverified.
+
+## 2026-12-09 — Manual decision points: plan approved, phase 1 built
+
+- Approved plan (feature/manual-checkpoints): auto and manual modes, point nodes holding the full decision snapshot, alog-owned delta merge and placement (additions → child, changes → superseding sibling), deterministic drift, Git feature branches kept apart from graph branches.
+- User answers: points live in a separate decision graph in projects. On drift the current chat moves to the new branch automatically and is told, with no second confirmation. A SessionStart hook gives Claude Code sessions their folder's decision-graph key. Code snapshots continue in manual mode. Old "heuristic" configs load as auto with a one-time warning. Drift = a foundation decision changed, or at least half the decisions (and at least 3) changed. AutoDecide removal accepted. Git feature branches carry uncommitted changes.
+- Phase 1 done: `mode` in ~/.alog/config.json (default auto, only the home config), `alog mode [auto|manual]` with the restart notice. The setting has no effect yet.
+- Removed suggested decisions (brain/suggest.go, brainmcp/suggest.go with AutoDecide, extract/checkpoint.go, web routes and panel, extract.confirm). Shared helpers moved to brain/decisions.go. Forget deletes a leftover suggestions.json.
+- Removed the heuristic extractor. Sentence splitting moved to extract/sentences.go. auto without a model now returns ErrNoModel and the turn stays unextracted (background runs don't log it).
+- Auto-mode change beyond the approved removals: none. Capture never used suggestions.
+
+## 2026-12-09 — Manual decision points: phase 2 (point core) built
+
+- brain/points.go: `point` nodes (schema 1, decisions with stable d… ids and a foundation flag, open questions with q… ids, supersedes) and `SavePoint(gid, key, PointDelta)`.
+- Placement is alog's: no change → nothing written; first point; additions or question changes → child; any decision modified or removed → superseding sibling (a new root when the first point changes).
+- Writes reuse the branch machinery: `moveTo` (addOn now calls it) moves a tip down or sideways with the same pending-chat recovery. Format 3 is marked only when a point is written (markFormat takes the version).
+- Retry rule: a stale base is refused unless the delta changes nothing against the current point (then "unchanged"), so a repeated save never makes a second point.
+- Question-only changes make a child, never a replacement (they are progress, not changed decisions). Title or summary changes alone don't make a point.
+- Known gap: a save stopped right after the node file is written leaves that point orphaned (on no branch). The retry writes a fresh one. Same as any interrupted write today.
+
+## 2026-12-09 — Manual decision points: phase 3 (drift) built
+
+- `DetectDrift`: a foundation decision modified or removed, or ≥ half of the decisions and ≥ 3 modified or removed (DriftMinChanged).
+- `PointDelta.Intent`: continue (default, alog decides), replace (sibling on this branch even on drift), alternative (always a new branch).
+- On drift alog starts a live branch at the current point's parent (history via "drift" or "alternative"), writes the point, binds the chat, one commit. Nothing else moves. No second confirmation (user adjustment A).
+- moveTo's pending chats now take an explicit From, so a chat can move from its old tip on another branch.
+- Branch name: the asked name, else "Topic: choice" of the changed foundation decision.
+
+## 2026-12-09 — Manual decision points: phase 4 (integrations) built
+
+- The phase 1–3 work had been stashed ("manual feat"). It was restored with `git stash apply`, so the stash is still there as a backup.
+- MCP: `brainmcp.ToolsFor(home, open, mode)` and `InstructionsForMode(mode)`. In manual mode, checkpoint takes the delta and decide and log_decision are hidden. `cmd/alog/mcp.go` builds the server through `mcpServer(home, root, mode)`.
+- Instructions: foundation only for audience and core premise. replace and alternative only on the user's explicit words. Desktop offers in text, Claude Code through AskUserQuestion.
+- Hooks: manual mode skips capture and per-turn extraction (`configure` sets OnTurnEnd to nil), and code snapshots continue. SessionStart prints hookSpecificOutput.additionalContext with the key and context (`capture.StartManual`).
+- Decision graph: "Decisions" in the home space named after the folder, never in `.alog/brain`. `~/.alog/decision-graphs.json` maps folders to graphs and sessions to keys. Scratch folders get no key.
+- E2E tests in `cmd/alog/manual_test.go` drive cmdHook with real hook JSON and the MCP server over JSON-RPC as claude-code and claude-ai.
+- Not verified live: the clientInfo name of Desktop's Code tab (assumed claude-code), AskUserQuestion behaviour, and SessionStart additionalContext reaching the model.
+
+## 2026-12-09 — Same-direction catch-up for points
+
+- `CatchUpError`: a bound chat behind its own open branch's latest point gets its tip moved there, with no write besides chats.json and the delta not applied. MCP replies with the latest context, and Claude must resend against it.
+- Also covers a chat started on an empty graph (unrecorded graph, or a recorded one with a single branch).
+- Never for unbound chats on other lines, parked, abandoned or retired chats, across branches or drift, or when the tip isn't a point.
+- Tests: brain/catchup_test.go (child, replacement without bringing back $15 or Stack, empty graph, branch switch, drift, refusals, 6 concurrent sessions) and cmd/alog TestManualTwoSessionsCatchUp end to end.
+
+## 2026-12-09 — Manual decision points: phase 5 (web view) built
+
+- Points get their own rendering in alog web: ◈ cards with counts, a dashed orange "replaced by" arrow and a dotted purple "new direction from" arrow beside the tree edges, replaced points drawn as history.
+- New node field `branched_from` (set by SavePoint on drift and alternative), because a drift point's parent is the old point's parent and doesn't say which sibling it left. It's in the fingerprint like `supersedes`.
+- The node API's `point` view (internal/web/points.go) diffs each point against its predecessor: supersedes, then branched_from, then the parent point. It gives new, changed (with was) and same decisions, removed decisions, resolved questions, per-decision history along the line, and the drift reason recomputed with DetectDrift.
+- Points have no Edit button. Record a decision and Pin a note are hidden at a point head, and the web API refuses them after a point (409), since a non-point tip would hide the point from the next checkpoint.
+- The existing graph view, list view and auto-mode nodes are unchanged. Tests in internal/web/points_test.go, plus BranchedFrom assertions in brain/drift_test.go.
+- Follow-up after review: several branches ending at one node show as one "⎇ N branches" label (names in the tooltip and in the details pane), a replaced point's own leaf line (implicit or derived, parked or abandoned) gets no branch label and is listed as history, and a new direction's card says which point it departed from.
+- Open question for the user: whether an audience (foundation) change should drift by default or only on request.
+
+## 2026-12-10 — Changes merge into a copy of the decision's origin (user's sketch)
+
+- The user drew it: a change to a decision from point 1 makes a copy of 1, under 1, with the change and every later point merged in, giving one checkpoint.
+- SavePoint: a modify or remove places the new point under the point where the earliest changed decision was first set (`decisionOrigin`), with `supersedes` = the current point. A decision first set in the current point gives a plain child.
+- `derive` skips leaves superseded by a copy, so merges never add branches. The demo's checkpoints now give exactly 3 branches (main, agencies drift, flat price alternative). Extra branches in the user's review came from Make active and Explore clicks in the web view.
+- Wording is "merged" / "merged into" / "copy of" in the MCP reply and the web view (badge on every merged point, not only the last).
+- Tests: brain TestAChangeMergesEverythingSinceTheOrigin, TestTheDemoHasThreeBranches, TestAChangeOfTheCurrentPointFollowsIt, web TestPointViewOfADeepMerge, plus updated replacement tests.
+- Head card style: green left border, full green border when opened.
+
+## 2026-12-10 — No foundation, no drift: branches only on request
+
+- User: "Dont have anything called foundation. If user says keep as an alternative - fine. create new branch." An audience change is just another decision.
+- Removed `Foundation` from decisions and the MCP schema, `DetectDrift`, `Drift`, `DriftMinChanged`, and the node field `branched_from`. Every change, however big, is a copy + merge.
+- `intent: "alternative"` is the only thing that branches. It now forks at the current point (a child of it, on a new live branch), not at its parent, so no dotted "new direction" line is needed: the fork is a solid edge. `intent: "replace"` from older clients is accepted as a plain change.
+- Web: the purple "new direction" arrow, the foundation badge and the drift text are gone. The only dotted arrow left means "merged into".
+- Demo now has 2 branches (main, Flat agency price). Tests: brain/alternative_test.go (replaces drift_test.go), TestTheDemoHasTwoBranches, updated web and cmd/alog tests.
+- Next, awaiting the user's go: asides (a topic change for learning stays on a side branch) and sibling options (Claude suggests two things, two sibling points).
+
+## 2026-12-10 — Side topics and options beside the line
+
+- User: a topic change to learn something (".NET multi-tenant, then explain vertical slicing") should stay aside, and when Claude suggests two things they should be 2 sibling nodes. Both saved only when the user asks, like everything else.
+- Aside: new node kind `aside` (title and summary, no decisions), `intent: "aside"`, a child of the chat's tip. Nothing moves. Immutable, SavePoint only.
+- Options: `options` (2 to 6, sent alone) become complete option points (`option: true`, decisions by agent) under the current point. Nothing moves. `pick` moves the chat and its branch onto one (`advance`, split out of `moveTo`), and changes sent with it apply after.
+- `derive` skips asides and unpicked options as leaves (`sideNode`), so neither is a branch. The context lists the current point's open options (with ids and what they add or change) and asides.
+- Web: dimmed dashed cards, "option", "option · picked" and "side topic" badges, an option status in the point view (open or picked, a branch tip counts as picked). Display choice made by me (user didn't pick): dimmed on the canvas.
+- Tests: brain/sides_test.go, web TestOptionAndAsideViews, cmd/alog TestManualAsideAndOptions. A mutation of the derive rule fails both brain tests.
+
+## 2026-12-10 — Phase 6 dropped: alog never touches the project's git repo
+
+- User: "Alog should not do anything to the current git repo." Phase 6 (`alog code branch create|list|switch`, a wrapper around git feature branches) is dropped, and so is the automatic per-git-branch alternative. Phase 7 (docs and full checks) remains.
+- Today alog only reads the project repo (`shadow.ProjectHead`: current branch and HEAD). Snapshots live in a separate bare shadow repo.
+- Flagged to the user: "Continue here" / "Make active" on a code node can write the project's files back to a snapshot (`shadow.Restore`, after a confirmation). It changes work-tree files, not git refs or commits. User decided to leave it as is.
+
+## 2026-12-10 — Always offer a checkpoint, and no "use alog" anywhere
+
+- User: Claude should always show the options (checkpoint or skip), not "may". In no surface should the user have to say "use alog" or start a graph.
+- User's choices: offer when something moved (a decision settled, changed or dropped, options or a proposal, an open question, a side topic), not after every reply. In Claude Code, a clickable AskUserQuestion ("Checkpoint" / "Skip"). Desktop chat has no such tool: a last line "alog: Checkpoint · Skip".
+- Claude Code: the UserPromptSubmit hook now adds a one-line reminder in manual mode (`capture.ManualReminder`), since session-start instructions fade.
+- No folder (Desktop Code tab scratch, home) and new Desktop chats: user's option b. Nothing is created until the user confirms a checkpoint. Then `checkpoint` with no key and `graph` (a name) starts the graph in the "Chats" space and returns the key (`startUnkeyed`). Claude no longer calls spaces/new_graph for this.
+- Desktop chat has no hooks, so the MCP instructions are the only lever. Suggested a backup line in Claude Desktop's personal preferences.
+- Tests: updated TestManualClaudeCodeTerminal, TestManualDesktopCodeTab (keyless first checkpoint), TestManualDesktopChat.
+
+## 2026-12-10 — The alog skill ships as a local plugin
+
+- Claude Desktop's Plugins page has no upload, and it doesn't list loose skills in `~/.claude/skills`. It lists Claude Code plugins installed from marketplaces (Taste skill came from the GitHub marketplace Leonxlnx/taste-skill, cached in `~/.claude/plugins/cache`).
+- So the skill moved from `skill.md` to `plugin/skills/alog-memory/SKILL.md`, with `plugin/.claude-plugin/plugin.json` and a repo marketplace `.claude-plugin/marketplace.json` (marketplace "alog", plugin "alog"). `claude plugin validate` passes.
+- Install: `claude plugin marketplace add <repo>` then `claude plugin install alog@alog`, restart Desktop. Not yet confirmed that Desktop's Chat tab loads it.
+- The skill is manual mode: offer "alog: Checkpoint · Skip" in Desktop chat (AskUserQuestion in Claude Code), keyless first checkpoint with `graph`, deltas only.

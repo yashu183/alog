@@ -57,7 +57,8 @@ function renderCanvas(box, dir) {
   const lines = document.createElementNS(SVGNS, "g");
   const svg = document.createElementNS(SVGNS, "svg");
   svg.setAttribute("class", "gedges");
-  svg.append(arrowMarker("gc-arrow", ""), arrowMarker("gc-arrow-off", "off"), lines);
+  svg.append(arrowMarker("gc-arrow", ""), arrowMarker("gc-arrow-off", "off"),
+    arrowMarker("gc-arrow-rep", "rep"), lines);
   const world = el("div", { class: "gworld" }, svg);
   const cards = {};
   for (const n of d.nodes) world.append(cards[n.id] = card(n));
@@ -84,7 +85,8 @@ function renderCanvas(box, dir) {
       cards[n.id].style.left = gc.pos[n.id].x + "px";
       cards[n.id].style.top = gc.pos[n.id].y + "px";
     }
-    lines.replaceChildren(...d.nodes.filter((n) => n.parent && gc.pos[n.parent]).map((n) => edge(gc.pos[n.parent], gc.pos[n.id], dir, offLine(n.id))));
+    lines.replaceChildren(...d.nodes.filter((n) => n.parent && gc.pos[n.parent]).map((n) => edge(gc.pos[n.parent], gc.pos[n.id], dir, offLine(n.id))),
+      ...pointLinks().filter((l) => gc.pos[l.from] && gc.pos[l.to]).map((l) => link(gc.pos[l.from], gc.pos[l.to])));
   }
   function apply() {
     const v = gc.view;
@@ -191,16 +193,17 @@ function card(n) {
   const st = statusOf(n.id);
   const by = n.decision && byOf(n.decision);
   return el("a", {
-    class: `gn ${st} line-${lineOf(n.id)}${n.kind === "decision" ? " gn-dec" : ""}${n.id === g.node ? " sel" : ""}`,
+    class: `gn ${st} line-${lineOf(n.id)}${n.kind === "decision" ? " gn-dec" : ""}${isPoint(n) ? " gn-point" : ""}${replacedBy(n) ? " gn-old" : ""}${isSide(n) ? " gn-side" : ""}${n.id === g.node ? " sel" : ""}`,
     href: graphPath(g.space, g.graph, n.id), "data-id": n.id, draggable: "false",
     title: `${n.title}\n${st === "head" ? "head" : st === "active" ? "on the selected path" : "on a " + lineOf(n.id) + " branch"}`,
   },
-  ...tipsAt(n.id).map(tipTag),
+  ...tipTags(n.id),
+  isPoint(n) && el("span", { class: "pt-corner" }, pointBadges(n, true)),
   el("span", { class: "mark" }, MARK[st]),
   el("span", { class: "kind k-" + n.kind }, kindIcon(n.kind)),
   el("span", { class: "t" }, n.title),
   el("span", { class: "sub" },
-    by ? el("span", { class: "badge by-" + by[2] }, by[0]) : el("span", {}, kindName(n.kind)),
+    by ? el("span", { class: "badge by-" + by[2] }, by[0]) : el("span", {}, isPoint(n) ? pointCount(n) : kindName(n.kind)),
     revisedIn(n) && el("span", { class: "badge inf" }, "replaced"),
     el("span", { class: "time" }, timeFmt.format(new Date(n.created)))));
 }
@@ -213,6 +216,34 @@ function arrowMarker(id, cls) {
   p.setAttribute("d", "M0,0 L10,5 L0,10 z");
   m.append(p);
   return m;
+}
+
+// link is a dashed arrow between two points beside the tree: a merge (the
+// merged point → the copy it was merged into). It joins the sides that face
+// each other.
+function link(a, b) {
+  const ca = { x: a.x + CARD_W / 2, y: a.y + CARD_H / 2 }, cb = { x: b.x + CARD_W / 2, y: b.y + CARD_H / 2 };
+  let x1, y1, x2, y2, d;
+  if (Math.abs(cb.y - ca.y) * CARD_W >= Math.abs(cb.x - ca.x) * CARD_H) {
+    // One above the other: around the left side, clear of the branch
+    // labels on top and the badges below.
+    const down = cb.y > ca.y;
+    x1 = a.x; y1 = a.y + CARD_H * (down ? 0.8 : 0.2);
+    x2 = b.x; y2 = b.y + CARD_H * (down ? 0.2 : 0.8);
+    const c = 28 + Math.min(40, Math.abs(y2 - y1) / 6);
+    d = `M${x1},${y1} C${x1 - c},${y1} ${x2 - c},${y2} ${x2},${y2}`;
+  } else {
+    const right = cb.x > ca.x;
+    x1 = right ? a.x + CARD_W : a.x; y1 = a.y + CARD_H * 0.72;
+    x2 = right ? b.x : b.x + CARD_W; y2 = b.y + CARD_H * 0.72;
+    const c = Math.max(16, Math.abs(x2 - x1) / 2) * (right ? 1 : -1);
+    d = `M${x1},${y1} C${x1 + c},${y1} ${x2 - c},${y2} ${x2},${y2}`;
+  }
+  const p = document.createElementNS(SVGNS, "path");
+  p.setAttribute("d", d);
+  p.setAttribute("class", "link rep");
+  p.setAttribute("marker-end", "url(#gc-arrow-rep)");
+  return p;
 }
 
 // edge is the arrow from a parent card to its child.

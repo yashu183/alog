@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"alog/internal/brain"
-	"alog/internal/brainmcp"
+	"alog/internal/config"
 	"alog/internal/engine"
 	"alog/internal/store"
 	"alog/internal/web"
@@ -28,7 +28,10 @@ func cmdWeb(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &web.Server{Home: home, Suggest: brainmcp.LocalModel(home)}
+	if cfg, err := config.Load(home); err == nil {
+		config.WarnOnce(home, cfg, os.Stderr)
+	}
+	srv := &web.Server{Home: home}
 	eng, err := engine.Open(*dir)
 	switch {
 	case err == nil:

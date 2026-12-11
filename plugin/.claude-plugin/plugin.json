@@ -1,0 +1,6 @@
+{
+  "name": "alog",
+  "description": "alog memory graph: offers Checkpoint · Skip when a conversation moves, and saves only when you say so.",
+  "version": "0.1.0",
+  "skills": ["./skills/alog-memory"]
+}

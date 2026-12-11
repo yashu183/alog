@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"alog/internal/brain"
 	"alog/internal/capture"
 	"alog/internal/engine"
-	"alog/internal/extract"
 )
 
 // The memory graph API. Reads show the user everything in a graph, inactive
@@ -43,9 +40,6 @@ func (s *Server) graphRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/explore", s.apiExplore)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/edit", s.apiEdit)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/forget", s.apiForget)
-	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/suggest", s.apiSuggest)
-	mux.HandleFunc("POST /api/suggestion/{space}/{graph}/{id}/confirm", s.apiConfirm)
-	mux.HandleFunc("POST /api/suggestion/{space}/{graph}/{id}/dismiss", s.apiDismiss)
 }
 
 // spaceInfo is a space as the page lists it.
@@ -171,25 +165,16 @@ func (s *Server) apiGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g, _ = sp.Graph(g.ID) // Branches may have finished an interrupted change
-	sugg, err := sp.Suggestions(g.ID)
-	if err != nil {
-		failErr(w, err)
-		return
-	}
 	if nodes == nil {
 		nodes = []brain.Node{}
 	}
-	if sugg == nil {
-		sugg = []brain.Suggestion{}
-	}
 	reply(w, map[string]any{
-		"space":       map[string]string{"ref": r.PathValue("space"), "name": sp.Info.Name, "kind": sp.Info.Kind},
-		"graph":       g,
-		"nodes":       nodes,
-		"active":      active,
-		"suggestions": sugg,
-		"branches":    branches,
-		"lines":       lineStatus(nodes, branches.Branches),
+		"space":    map[string]string{"ref": r.PathValue("space"), "name": sp.Info.Name, "kind": sp.Info.Kind},
+		"graph":    g,
+		"nodes":    nodes,
+		"active":   active,
+		"branches": branches,
+		"lines":    lineStatus(nodes, branches.Branches),
 	})
 }
 
@@ -253,6 +238,24 @@ func (s *Server) apiNode(w http.ResponseWriter, r *http.Request) {
 		status = "active"
 	}
 	out := map[string]any{"node": n, "status": status, "remembers": pack, "subtree": sub}
+	if n.Kind == brain.Point {
+		nodes, err := sp.Nodes(g.ID)
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		v := viewPoint(nodes, n)
+		if v.Option == "open" {
+			if info, err := sp.Branches(g.ID); err == nil {
+				for _, b := range info.Branches {
+					if b.Tip == n.ID {
+						v.Option = "picked"
+					}
+				}
+			}
+		}
+		out["point"] = v
+	}
 	if eng := s.engine(r); eng != nil && n.Kind == brain.Code && n.Snapshot != "" {
 		out["restore"] = restorePlan(eng, n.Snapshot)
 	}
@@ -366,6 +369,14 @@ func (s *Server) apiAdd(w http.ResponseWriter, r *http.Request) {
 	if kind != brain.Decision && kind != brain.Note {
 		fail(w, errors.New("from the graph view you can add a decision or a note"), http.StatusBadRequest)
 		return
+	}
+	// A chat's next checkpoint builds on the point it stands at: a node
+	// added after a point would hide that point from it.
+	if a.Parent != "" {
+		if p, err := sp.Node(g.ID, a.Parent); err == nil && p.Kind == brain.Point {
+			fail(w, errors.New("this graph holds decision points: they're saved by a checkpoint in a chat, so nothing else can be added after one"), http.StatusConflict)
+			return
+		}
 	}
 	n := brain.Node{Kind: kind, Parent: a.Parent, Title: a.Title, Summary: a.Summary, Source: "web"}
 	if kind == brain.Decision {
@@ -594,8 +605,8 @@ func (s *Server) apiForget(w http.ResponseWriter, r *http.Request) {
 
 // apiForgetGraph deletes a whole graph. The page sends the graph's name, typed
 // by the user.
-// apiForgetSpace deletes a space with everything in it: its graphs, nodes,
-// suggestions and chat keys. The user types the space's name to confirm. This
+// apiForgetSpace deletes a space with everything in it: its graphs, nodes and
+// chat keys. The user types the space's name to confirm. This
 // repo's space is only deleted once it has no graphs: each graph's code
 // snapshots are forgotten through the shadow repo, one graph at a time.
 func (s *Server) apiForgetSpace(w http.ResponseWriter, r *http.Request) {
@@ -654,79 +665,12 @@ func (s *Server) apiForgetGraph(w http.ResponseWriter, r *http.Request) {
 	reply(w, map[string]any{"forgotten": g.ID})
 }
 
-// apiSuggest reads the decisions in a checkpoint with the local model. It can
-// take a minute.
-func (s *Server) apiSuggest(w http.ResponseWriter, r *http.Request) {
-	if s.Suggest == nil {
-		fail(w, extract.ErrNoModel, http.StatusNotImplemented)
-		return
-	}
-	sp, g, n, err := s.node(r)
-	if err != nil {
-		failErr(w, err)
-		return
-	}
-	if n.Kind != brain.Idea {
-		fail(w, errors.New("decisions are read from checkpoints (idea nodes)"), http.StatusBadRequest)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-	defer cancel()
-	list, err := s.Suggest(ctx, sp, g.ID, n.ID)
-	if err != nil {
-		code := http.StatusBadGateway
-		if errors.Is(err, extract.ErrNoModel) {
-			code = http.StatusServiceUnavailable
-		}
-		fail(w, err, code)
-		return
-	}
-	if list == nil {
-		list = []brain.Suggestion{}
-	}
-	reply(w, map[string]any{"suggestions": list})
-}
-
-func (s *Server) apiConfirm(w http.ResponseWriter, r *http.Request) {
-	var a struct {
-		Decision *choiceBody `json:"decision"`
-	}
-	if err := readBody(r, &a); err != nil {
-		fail(w, err, http.StatusBadRequest)
-		return
-	}
-	sp, g, err := s.graph(r)
-	if err != nil {
-		failErr(w, err)
-		return
-	}
-	n, err := sp.ConfirmSuggestion(g.ID, r.PathValue("id"), a.Decision.choice())
-	if err != nil {
-		failErr(w, err)
-		return
-	}
-	reply(w, map[string]any{"node": n})
-}
-
-func (s *Server) apiDismiss(w http.ResponseWriter, r *http.Request) {
-	sp, g, err := s.graph(r)
-	if err != nil {
-		failErr(w, err)
-		return
-	}
-	if err := sp.DismissSuggestion(g.ID, r.PathValue("id")); err != nil {
-		failErr(w, err)
-		return
-	}
-	reply(w, map[string]any{"dismissed": r.PathValue("id")})
-}
-
 // failErr picks the status for a brain error.
 func failErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, brain.ErrNotFound):
 		fail(w, err, http.StatusNotFound)
-	case errors.Is(err, brain.ErrStale), errors.Is(err, brain.ErrSourceInactive), errors.Is(err, brain.ErrExists),
+	case errors.Is(err, brain.ErrStale), errors.Is(err, brain.ErrExists),
 		errors.Is(err, engine.ErrAgentWorking), errors.Is(err, engine.ErrOnDisk), errors.Is(err, brain.ErrHasCode):
 		fail(w, err, http.StatusConflict)
 	default:
