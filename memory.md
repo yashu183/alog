@@ -791,3 +791,45 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - So the skill moved from `skill.md` to `plugin/skills/alog-memory/SKILL.md`, with `plugin/.claude-plugin/plugin.json` and a repo marketplace `.claude-plugin/marketplace.json` (marketplace "alog", plugin "alog"). `claude plugin validate` passes.
 - Install: `claude plugin marketplace add <repo>` then `claude plugin install alog@alog`, restart Desktop. Not yet confirmed that Desktop's Chat tab loads it.
 - The skill is manual mode: offer "alog: Checkpoint · Skip" in Desktop chat (AskUserQuestion in Claude Code), keyless first checkpoint with `graph`, deltas only.
+
+## 2026-12-11 — Folder graphs are made at the first checkpoint, and the question says alog
+
+- User: running Claude Code in any folder made an empty space and "Decisions" graph (e.g. bind_tools_poc, 0 nodes). Make it only at the first checkpoint.
+- SessionStart no longer makes anything. A folder without a graph gets no key, only its folder and session id (`agent-session`). The first confirmed checkpoint sends `folder` and `session`. `capture.FolderKey` makes the graph, issues the key and records it for the session, so a resume keeps it. Later sessions get keys at the start as before.
+- User: the Code tab's question should show who asks. AskUserQuestion now uses header "alog" and question "alog: save a checkpoint?" (instructions, per-prompt reminder and skill).
+- Checkpoint errors after a keyless start now always carry the new key (`checkpointError`).
+- Tests: TestManualFolderGraphAtFirstCheckpoint, `seedFolder` for tests that need a key at the start.
+
+## 2026-12-11 — Web URLs are plain paths
+
+- User: remove the `#` from web URLs (e.g. `/#/g/chats/g7e13f410` is now `/g/chats/g7e13f410`).
+- The page routes with the History API (`go`, `popstate`, one click handler for in-page links). The server serves index.html for `/g`, `/g/…`, `/s/…`, `/q/…`, `/why/…` (`pages`), and asset links are absolute.
+- Old `#/…` links still work: the page turns them into paths on load. `alog web` prints `/g`, and the VS Code extension opens paths.
+- Tests: web TestAppPathsServeThePage, extension tests updated. Checked in headless Chrome on the user's 7070 server.
+
+## 2026-12-11 — A coloured legend, and magenta options
+
+- User: the legend's icons had no colour, and options (blue) looked like the line and decision points. Mocked in `.preview-first/legend-colors` (v2), user chose option B.
+- The legend is now three rows (Points, Lines, Branches), each key a small sample in its canvas colour: green head, blue path and points, grey dashed other lines, amber merges, branch pills.
+- New theme tokens `--opt` / `--opt-soft` (magenta, light and dark). An open option has a magenta dashed card edge, pill and line to it (`isOpenOption`, `gn-opt`, `line opt`). A picked option keeps a magenta pill but sits on the line normally.
+- `/g` in URLs kept for now: the user hasn't decided on renaming it to `/memory`.
+
+## 2026-12-14 — A copy and its original are marked on the canvas
+
+- User: a point that's a copy (a change copied the point where the decision was set and merged the rest) should be evident on the card, like "merged" is, with the original marked too, and no labels or rails. Mocked in `.preview-first/copy-marker` (v1 to v6), user chose D + G.
+- The original and its copy share an amber top edge: dashed on the original (`gn-copysrc`), solid on the copy (`gn-copy`). `isCopy` = a point with `supersedes`, `isCopySource` = the copy's parent.
+- Selection is a ring outside the card (outline, offset 3px), so the card keeps its own border. Green ring for the selected head, blue for other cards.
+- The head's left edge is blue like any point (user disliked green inside green). The head is still marked by its green ◉ dot and branch pill.
+- Legend: head (◉), selected head, original → copy, merged added or shortened.
+- Follow-up: decision points lost their blue left edge (user: the ◈ icon already marks a point). Only merged points keep a left edge (dashed amber). The legend's "decision point" key is the ◈ icon.
+- Arrowheads follow the line: the curve leaves the parent along the layout axis but arrives along the line's real direction (`curve()` in gcanvas.js), so a dragged card's arrow tilts with the line instead of staying square to the card.
+- Cards now have one icon, inline at the start of the title, so the second title line and the meta line use the full width (mock `.preview-first/card-gutter`, user chose B). The ● line dot is gone. The icon's colour carries the state: green on the head, blue on the path, grey off it. A point off the path is a hollow ◇.
+- Merged points no longer have an amber left edge, because it looked like the copy pair's amber top edges. A merged card gets a faint amber diagonal hatch, and its icon is git's merge glyph (an SVG, `mergeIcon()` in gcanvas.js). Amber edges now mean only "copy".
+- Lines can be adjusted. Hover a line to see its handles: drag the middle dot to bend the line (the dot is filled once bent), drag an end dot to move that end to another side of its card (nearest of top, right, bottom, left), and double-click a dot to reset it. The ↺ Tidy button resets lines along with cards. This is kept per graph and layout in localStorage (`alog.gedge.<space>/<graph>.<dir>`), like card positions. Nothing goes into the graph. In the code: `curve`, `bezier`, `port` and `sideAt` in gcanvas.js. A bend moves both control points by 4/3 of the drag, so the curve's middle follows the pointer exactly.
+- Every chip on a card (branch tip pills, then point badges like "merged" or "option") now sits in one row on the top-right corner (`.gn-chips`). Before, branch pills were top-left and badges bottom-right.
+- The graph view switch is now Split and Full only. List was removed (an empty graph still shows its "Empty" message). Both views draw top to bottom ("TB"), so they share dragged card and line positions. Positions dragged in the old left-to-right split layout are not used.
+- The alog-memory skill loads only when needed, not in every chat (user decision). Its description names the chats that should load it: comparisons, weighing a choice, planning, brainstorming, design, a draft shaped over several turns, and alog context or a checkpoint mention. It also names the chats that should not: quick facts, one-off tasks, casual chat, plain code fixes. Desktop Chat has no hooks, so this description is the only trigger. Rebuilt zip: ~/Downloads/alog-memory.zip.
+- Desktop Chat offer is now clickable when possible: the skill tells Claude to use its clickable-choices tool (e.g. `ask_user_input`) with "alog: save a checkpoint?" and options Checkpoint / Skip. Only without such a tool does it fall back to the text line "alog: Checkpoint · Skip". Re-upload the zip to apply.
+- Desktop Chat test (Dec 16): the description-only trigger missed three discussion chats. "Let's have a chat about…" hit the old "casual chat" exclusion, "I want to go with Pool" (a stated decision) was not a listed trigger, and "S24 or S25?" went straight to web search. The description now drops "casual chat", adds stated decisions, "should I" and "let's have a chat about", and runs "load this before answering". It is still Claude's judgement. The reliable add-on is a conditional personal-preference line (only for decision chats), so it does not load everywhere.
+- A changed decision card shows what actually changed (`wasRows` in points.js). The old choice is struck out only if the choice changed. Otherwise it shows the old decider ("was agent proposed"), the old reason ("why was …") or the old topic. New rejected options get "(new)". Found when the phone chat turned Claude's S25 pick into the user's decision and the card read "was ~~Galaxy S25~~".
+- When the user takes up the agent's proposal unchanged (same topic and choice, by agent → user), the decision is "accepted", not "changed" (`changeKind` in internal/web/points.go). The card shows only the green "you confirmed" badge (renamed from "you accepted" at the user's request), with no "was agent proposed" row. A new reason or new rejected options still show as "why was …" and "(new)". History lists a new version only when the choice or topic changes, not for a new reason.

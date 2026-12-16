@@ -235,7 +235,7 @@ function itemRow(it, extra) {
   const logged = dec.filter((d) => !d.source).length, inferred = dec.length - logged;
   const prompt = n.kind === "turn" ? firstLine(n.prompt) : "";
   const files = (it.files || []).length;
-  return el("a", { class: "item" + (it.hash === selected ? " sel" : ""), href: `#/s/${it.hash}`, "data-hash": it.hash },
+  return el("a", { class: "item" + (it.hash === selected ? " sel" : ""), href: `/s/${it.hash}`, "data-hash": it.hash },
     el("div", { class: "top" },
       el("span", { class: "icon " + (n.kind || "") }, ICON[n.kind] || "·"),
       el("span", { class: "n" }, title(n)),
@@ -409,14 +409,14 @@ async function showSnapshot(ref) {
         el("tr", { class: s.error ? "err" : "" },
           el("td", { class: "n" }, s.step), el("td", { class: "tool" }, s.tool),
           el("td", { class: "d" }, s.detail || "", s.error ? ` — ${s.error}` : ""),
-          el("td", { class: "snap" }, s.snapshot ? el("a", { href: `#/s/${s.snapshot}`, class: "mono" }, "@" + short(s.snapshot)) : "")))));
+          el("td", { class: "snap" }, s.snapshot ? el("a", { href: `/s/${s.snapshot}`, class: "mono" }, "@" + short(s.snapshot)) : "")))));
     }
   } else if (n.kind === "gap") {
     add(el("p", { class: "muted" }, "Changed between agent turns: by you, another tool, or an agent alog isn't tracking."));
   } else if (n.kind === "baseline") {
     add(el("p", { class: "muted" }, "The project as it was when alog started tracking it.", n.fork_of ? ` Forked from ${n.fork_of}.` : ""));
   } else if (n.kind === "rewind") {
-    add(el("p", { class: "muted" }, "Files put back as they were at ", el("a", { href: `#/s/${n.target}`, class: "mono" }, short(n.target)), "."));
+    add(el("p", { class: "muted" }, "Files put back as they were at ", el("a", { href: `/s/${n.target}`, class: "mono" }, short(n.target)), "."));
   } else if (n.kind === "step") {
     add(el("p", { class: "muted" }, `The files right after step ${n.step} (${n.tool}) of turn ${n.turn}. The diff is against the previous step.`));
   }
@@ -448,7 +448,7 @@ async function showWhy(spec) {
       parts.push(el("div", { class: "origin" },
         o.uncommitted
           ? el("div", { class: "muted" }, "Changed since the last snapshot: not recorded yet.")
-          : el("div", {}, el("a", { href: `#/s/${o.snapshot.hash}` }, `${ICON[n.kind] || ""} ${title(n)}`),
+          : el("div", {}, el("a", { href: `/s/${o.snapshot.hash}` }, `${ICON[n.kind] || ""} ${title(n)}`),
               el("span", { class: "muted" }, ` · ${fullFmt.format(new Date(o.snapshot.date))}${n.agent ? " · " + n.agent : ""}`)),
         el("div", { class: "lines" }, lines.slice(0, 12).map((l) => el("div", {}, el("span", { class: "ln" }, l.line), l.text))),
         n.kind === "turn" && el("div", {}, el("b", {}, "❯ "), promptTitle(n.prompt) || (firstLine(n.prompt) ? mdLine(firstLine(n.prompt)) : "no prompt captured")),
@@ -494,10 +494,30 @@ function setTab(name) {
   $("tab-graph").classList.toggle("on", name === "graph");
 }
 
+// go shows the page at path (e.g. /g/chats/g7e13f410), adding it to the
+// browser's history, or replacing the current entry.
+function go(path, replace) {
+  if (path === location.pathname) { route(); return; }
+  history[replace ? "replaceState" : "pushState"](null, "", path);
+  route();
+}
+
+// Links inside the page navigate without a reload. Links that open
+// elsewhere (a new tab, a download, a modifier key) are left alone.
+document.addEventListener("click", (ev) => {
+  if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  const a = ev.target.closest && ev.target.closest("a[href]");
+  if (!a || a.target || a.hasAttribute("download")) return;
+  const href = a.getAttribute("href");
+  if (!href.startsWith("/") || href.startsWith("//") || href.startsWith("/api/")) return;
+  ev.preventDefault();
+  go(href);
+});
+
 async function route() {
-  const raw = location.hash.slice(1);
+  const raw = location.pathname;
   if (raw === "/g" || raw.startsWith("/g/")) { setTab("graph"); return graphRoute(raw); }
-  if (!session.timeline) { location.replace("#/g"); return; }
+  if (!session.timeline) { go("/g", true); return; }
   setTab("timeline");
   const h = decodeURIComponent(raw);
   if (h.startsWith("/q/")) {
@@ -525,19 +545,19 @@ async function refresh() {
     const before = headSeen;
     await loadLog();
     $("live").classList.add("on");
-    if (headSeen !== before && !location.hash.startsWith("#/q/")) { renderTimeline(); markSelected(); }
+    if (headSeen !== before && !location.pathname.startsWith("/q/")) { renderTimeline(); markSelected(); }
   } catch { $("live").classList.remove("on"); }
 }
 
 $("search-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const q = $("search").value.trim();
-  location.hash = q ? `#/q/${encodeURIComponent(q)}` : "#/";
+  go(q ? `/q/${encodeURIComponent(q)}` : "/");
 });
 $("why-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const spec = $("why").value.trim();
-  if (spec) location.hash = `#/why/${encodeURIComponent(spec)}`;
+  if (spec) go(`/why/${encodeURIComponent(spec)}`);
 });
 document.addEventListener("keydown", (ev) => {
   if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) { if (ev.key === "Escape") ev.target.blur(); return; }
@@ -548,9 +568,11 @@ document.addEventListener("keydown", (ev) => {
   const rows = [...timeline.querySelectorAll(graphTab ? ".gnode, .gn" : ".item")];
   const i = rows.findIndex((r) => r.classList.contains("sel"));
   const next = rows[ev.key === "j" ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)];
-  if (next) location.hash = next.getAttribute("href");
+  if (next) go(next.getAttribute("href"));
 });
-window.addEventListener("hashchange", route);
+window.addEventListener("popstate", route);
+// Links from before paths (http://…/#/g/…) still work: they become paths.
+if (location.hash.startsWith("#/")) history.replaceState(null, "", location.hash.slice(1));
 
 // Theme switch: auto → light → dark.
 const THEMES = { auto: ["◐", "auto (follows your system)"], light: ["☀", "light"], dark: ["☾", "dark"] };

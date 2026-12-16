@@ -317,3 +317,19 @@ func TestOptionAndAsideViews(t *testing.T) {
 		t.Fatalf("branches: %v", body["branches"])
 	}
 }
+
+func TestChangeKind(t *testing.T) {
+	agent := brain.PointDecision{Topic: "Phone", Choice: "S25", Why: "8 Elite", By: brain.ByAgent}
+	accepted := brain.PointDecision{Topic: "Phone", Choice: "S25", Why: "in budget", By: brain.ByUser, Rejected: []string{"S24"}}
+	if k := changeKind(agent, accepted); k != "accepted" {
+		t.Fatalf("agent's pick taken up by the user: %q", k)
+	}
+	other := accepted
+	other.Choice = "S26"
+	if k := changeKind(agent, other); k != "changed" {
+		t.Fatalf("user picked something else: %q", k)
+	}
+	if k := changeKind(accepted, brain.PointDecision{Topic: "Phone", Choice: "S25", Why: "camera", By: brain.ByUser}); k != "changed" {
+		t.Fatalf("user's own decision edited: %q", k)
+	}
+}

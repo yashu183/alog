@@ -27,6 +27,9 @@ import (
 //     decision direction never moves code.
 //   - A session keeps its key when it's resumed, cleared or compacted. A new
 //     session starts at the graph's selected direction.
+//   - The graph is made at the folder's first checkpoint, not when a session
+//     starts: until then a session gets no key, and its first checkpoint
+//     names the folder (FolderGraph) and gets the key in the reply.
 //   - A session with no folder gets no key: its first checkpoint, once the
 //     user confirms one, starts a graph in the Chats space.
 
@@ -67,7 +70,8 @@ type ManualStart struct {
 }
 
 // StartManual gives the session of ev its key on its folder's decision graph,
-// making the graph on first use.
+// or, when the folder has none yet, tells Claude how its first checkpoint
+// makes it. A session start never makes a space or a graph.
 func StartManual(home string, ev event.Event) (ManualStart, error) {
 	cwd := ev.Cwd
 	if cwd == "" {
@@ -91,9 +95,9 @@ func StartManual(home string, ev event.Event) (ManualStart, error) {
 	}
 	sk := ev.Agent + "-" + ev.Session
 
-	s, g, err := folderGraph(home, &idx, folder)
-	if err != nil {
-		return ManualStart{}, err
+	s, g, ok := existingFolderGraph(idx, folder)
+	if !ok {
+		return ManualStart{Context: fmt.Sprintf("alog (manual mode): this folder (%s) has no decision graph yet, and this session has no key. Nothing is saved unless the user asks for a checkpoint: then call checkpoint with no key, folder set to %q and session set to %q. alog starts the folder's graph and gives the session its key.", folder, folder, sk)}, nil
 	}
 	key := idx.Sessions[sk]
 	if key != "" {
@@ -122,16 +126,78 @@ func StartManual(home string, ev event.Event) (ManualStart, error) {
 	return ManualStart{Space: s.Dir, Graph: g.ID, Key: key, Context: b.String()}, nil
 }
 
+// existingFolderGraph is the folder's decision graph, if it has one.
+func existingFolderGraph(idx decisionIndex, folder string) (*brain.Space, brain.Graph, bool) {
+	if dg, ok := idx.Folders[folder]; ok {
+		if s, err := brain.OpenSpace(dg.Space); err == nil {
+			if g, err := s.Graph(dg.Graph); err == nil && g.ID == dg.Graph {
+				return s, g, true
+			}
+		}
+	}
+	return nil, brain.Graph{}, false
+}
+
+// FolderKey gives a Claude Code session its key on the decision graph of the
+// folder holding dir, making the graph (with its space) on first use: the
+// session's first checkpoint. session is the id its start named, so a
+// resumed session keeps the key. It refuses a session with no folder.
+func FolderKey(home, dir, session, agent string) (string, *brain.Space, brain.Graph, error) {
+	if session == "" || strings.ContainsAny(session, " \t\n") {
+		return "", nil, brain.Graph{}, fmt.Errorf("session %q isn't the one alog named", session)
+	}
+	s, g, err := FolderGraph(home, dir)
+	if err != nil {
+		return "", nil, g, err
+	}
+	unlock, err := store.LockPath(indexPath(home) + ".lock")
+	if err != nil {
+		return "", nil, g, err
+	}
+	defer unlock()
+	idx, err := loadIndex(home)
+	if err != nil {
+		return "", nil, g, err
+	}
+	key, err := s.IssueKey(g.ID, g.Head, agent)
+	if err != nil {
+		return "", nil, g, err
+	}
+	idx.Sessions[session] = key
+	return key, s, g, saveIndex(home, idx)
+}
+
+// FolderGraph is the decision graph of the folder holding dir, made (with its
+// space) on first use. It refuses a session with no folder.
+func FolderGraph(home, dir string) (*brain.Space, brain.Graph, error) {
+	folder := ProjectFolder(dir)
+	if fi, err := os.Stat(folder); err != nil || !fi.IsDir() || !filepath.IsAbs(folder) {
+		return nil, brain.Graph{}, fmt.Errorf("%q isn't a folder on this machine", dir)
+	}
+	if SpaceName(folder) == ScratchSpace {
+		return nil, brain.Graph{}, fmt.Errorf("%q isn't a project folder", dir)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return nil, brain.Graph{}, err
+	}
+	unlock, err := store.LockPath(indexPath(home) + ".lock")
+	if err != nil {
+		return nil, brain.Graph{}, err
+	}
+	defer unlock()
+	idx, err := loadIndex(home)
+	if err != nil {
+		return nil, brain.Graph{}, err
+	}
+	return folderGraph(home, &idx, folder)
+}
+
 // folderGraph finds the folder's decision graph, making it (and its space)
 // when there is none. A graph of that name the index doesn't hold for this
 // folder is never taken over: the new one gets a distinct name.
 func folderGraph(home string, idx *decisionIndex, folder string) (*brain.Space, brain.Graph, error) {
-	if dg, ok := idx.Folders[folder]; ok {
-		if s, err := brain.OpenSpace(dg.Space); err == nil {
-			if g, err := s.Graph(dg.Graph); err == nil && g.ID == dg.Graph {
-				return s, g, nil
-			}
-		}
+	if s, g, ok := existingFolderGraph(*idx, folder); ok {
+		return s, g, nil
 	}
 	name := SpaceName(folder)
 	s, err := brain.FindSpace(home, name)
@@ -194,4 +260,4 @@ func saveIndex(home string, idx decisionIndex) error {
 // ManualReminder is added to each prompt in a Claude Code session in manual
 // mode: instructions read once at the start fade over a long session, and
 // the user wants the checkpoint offer every time something moves.
-const ManualReminder = "alog (manual mode): if your reply moves something saveable (a decision settled, changed or dropped, options or a proposal you lay out, an open question, a side topic), end it with AskUserQuestion: \"Save a checkpoint?\", options \"Checkpoint\" and \"Skip\". Save only if the user picks Checkpoint. If nothing moved, don't ask."
+const ManualReminder = "alog (manual mode): if your reply moves something saveable (a decision settled, changed or dropped, options or a proposal you lay out, an open question, a side topic), end it with AskUserQuestion: header \"alog\", question \"alog: save a checkpoint?\", options \"Checkpoint\" and \"Skip\". Save only if the user picks Checkpoint. If nothing moved, don't ask."

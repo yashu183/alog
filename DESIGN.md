@@ -253,7 +253,7 @@ Only alog's home config sets it.
     ("keep this as an alternative"), never inferred. Any other change, however big, is just a change. Claude always offers a
     checkpoint at the end of a reply that moved something saveable (a decision, options, an open question, a side
     topic), and never when nothing moved. Desktop chat offers it as the line "alog: Checkpoint · Skip". Claude
-    Code offers it with AskUserQuestion ("Checkpoint" / "Skip"), and saves at once when the user says "checkpoint".
+    Code offers it with AskUserQuestion (header "alog", question "alog: save a checkpoint?", "Checkpoint" / "Skip"), and saves at once when the user says "checkpoint".
   - **Keyless first checkpoint:** a chat with no key (a new Desktop chat, a Code session with no folder) sends
     its first checkpoint without a key and with `graph` (a short name). alog starts that graph in the "Chats"
     space and returns the chat's key. Nothing is created before the user confirms a checkpoint.
@@ -261,6 +261,9 @@ Only alog's home config sets it.
     code snapshots go on. SessionStart gives the session a chat key on its folder's decision graph and prints
     that graph's context as `additionalContext`. UserPromptSubmit adds a short reminder to offer a checkpoint,
     because instructions read once at the start fade over a long session.
+  - **Made at the first checkpoint:** a session start never makes a space or a graph. A folder with no graph
+    yet gives the session no key, only its folder and session id. The first checkpoint the user confirms sends
+    both (`folder`, `session`), alog makes the folder's graph and records the session's key, so a resume keeps it.
   - **Decision graph:** one per folder (the alog project root, else the folder), named "Decisions", in the
     home space named after the folder. `~/.alog/decision-graphs.json` maps folders to graphs and sessions to
     keys, so a resumed, cleared or compacted session keeps its key, and a new session starts at the selected

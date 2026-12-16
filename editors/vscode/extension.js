@@ -90,11 +90,11 @@ function webURL(root) {
 }
 
 // openWeb opens a page of the alog web view in the system's default browser
-// (the page decodes its #route, so VS Code's URI encoding is harmless).
+// (the page decodes its path, so VS Code's URI encoding is harmless).
 async function openWeb(root, route) {
   try {
     const base = await webURL(root);
-    const ok = await vscode.env.openExternal(vscode.Uri.parse(`${base}/#${route || "/"}`));
+    const ok = await vscode.env.openExternal(vscode.Uri.parse(`${base}${route || "/"}`));
     if (!ok) throw new Error(`couldn't open the browser for ${base}`);
   } catch (err) {
     vscode.window.showErrorMessage(`alog: ${err.message}`);

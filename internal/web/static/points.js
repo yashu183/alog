@@ -19,7 +19,12 @@ function pickedOption(n) {
   return g.data.nodes.some((x) => x.parent === n.id) || tipsAt(n.id).length > 0;
 }
 // isSide: drawn beside the line, dimmed: an aside or an option not picked.
-const isSide = (n) => isAside(n) || (isPoint(n) && n.option && !pickedOption(n));
+// isCopy: a point made by a change, as a copy of an earlier point (its parent)
+// with the points saved since merged in. isCopySource: the point it copies.
+const isCopy = (n) => isPoint(n) && !!n.supersedes;
+const isCopySource = (n) => isPoint(n) && g.data.nodes.some((x) => isCopy(x) && x.parent === n.id);
+const isOpenOption = (n) => isPoint(n) && n.option && !pickedOption(n);
+const isSide = (n) => isAside(n) || isOpenOption(n);
 const hasPoints = () => !!(g.data && g.data.nodes.some(isPoint));
 const nodeById = (id) => id && g.data && g.data.nodes.find((x) => x.id === id);
 
@@ -116,6 +121,22 @@ function changeBadge(c, since) {
   return x && el("span", { class: "badge " + x[1], title: since ? `${x[0]} since ${since}` : x[0] }, x[0]);
 }
 
+// wasRows says what changed in a decision since the point before. The old
+// choice is struck out only when the choice itself changed. When it didn't,
+// the rows name what did: who decided, the reason, the topic. New rejected
+// options are marked "(new)" where they're listed.
+function wasRows(d, by) {
+  const w = d.was;
+  if (!w) return null;
+  const rows = [];
+  if (w.choice !== d.choice) rows.push(el("div", { class: "row pt-was" }, "was ", el("s", {}, mdLine(w.choice))));
+  if (w.topic !== d.topic) rows.push(el("div", { class: "row pt-was" }, "topic was ", el("s", {}, w.topic)));
+  const wb = byOf(w);
+  if (d.change !== "accepted" && wb && by && wb[0] !== by[0]) rows.push(el("div", { class: "row pt-was" }, "was ", el("span", { class: "badge by-" + wb[2], title: wb[1] }, wb[0])));
+  if ((w.why || "") !== (d.why || "")) rows.push(el("div", { class: "row pt-was" }, w.why ? ["why was ", el("s", {}, mdLine(w.why))] : "reason added"));
+  return rows;
+}
+
 // pointSections are a point's decisions and questions, each marked with
 // what changed since the point it was built from.
 function pointSections(pv) {
@@ -124,18 +145,20 @@ function pointSections(pv) {
   out.push(el("h2", {}, "Decisions", el("span", { class: "hint" }, `  ${pv.decisions.length} current${since ? ` · changes since ${since}` : ""}`)));
   if (!pv.decisions.length) out.push(el("p", { class: "muted" }, "No decisions."));
   for (const d of pv.decisions) {
-    const by = byOf(d);
+    // Accepted: the user confirmed the agent's proposal as it was. Not a
+    // change, so it reads "you confirmed". A different choice reads "you decided".
+    const by = d.change === "accepted" ? byOf({ by: "user", proposed_by: "agent" }) : byOf(d);
     out.push(el("div", { class: `decision pt-dec${d.change === "same" ? "" : " pt-" + d.change}` },
       el("div", { class: "pt-top" },
         el("span", { class: "pt-topic" }, d.topic),
-        changeBadge(d.change, since),
+        d.change !== "accepted" && changeBadge(d.change, since),
         by && el("span", { class: "badge by-" + by[2], title: by[1] }, by[0]),
         el("span", { class: "pt-id mono" }, d.id)),
       el("div", { class: "what" }, mdLine(d.choice)),
-      d.was && el("div", { class: "row pt-was" }, "was ", el("s", {}, mdLine(d.was.choice)),
-        d.was.topic !== d.topic ? el("span", { class: "muted" }, ` (topic “${d.was.topic}”)`) : null),
+      wasRows(d, by),
       d.why && el("div", { class: "row" }, "why ", el("b", {}, mdLine(d.why))),
-      (d.rejected || []).map((r) => el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(r)))),
+      (d.rejected || []).map((r) => el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(r)),
+        d.was && !(d.was.rejected || []).includes(r) ? el("span", { class: "muted" }, " (new)") : null)),
       d.history && el("div", { class: "pt-hist" }, el("div", { class: "muted" }, "History"),
         el("ol", {}, d.history.map((h, i) => el("li", { class: i === d.history.length - 1 ? "cur" : "" },
           el("span", {}, mdLine(h.choice)), " ", el("span", { class: "muted" }, "in "), pointRef(h.point)))))));

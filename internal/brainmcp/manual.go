@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"alog/internal/brain"
+	"alog/internal/capture"
 	"alog/internal/config"
 	"alog/internal/mcp"
 )
@@ -46,8 +47,8 @@ const manualChat = `- A chat that continues an alog graph starts with a message 
 `
 
 // manualCode is for Claude Code (the terminal and Claude Desktop's Code tab).
-const manualCode = `- In Claude Code, alog gives the session its key when it starts ("alog (manual mode)" in the session's context), for the decision graph of this folder, together with that graph's current point. Pass that key to every alog tool. A session with no folder gets no key: its first checkpoint goes without one, with graph set to a short name for the idea. alog starts the graph and gives the session its key: pass that key from then on. Never ask the user to start a graph or to "use alog".
-- ` + offerRule + ` In Claude Code, offer it at the end of your reply with the AskUserQuestion tool: question "Save a checkpoint?", options "Checkpoint" (with a description of what it would save, in a few words) and "Skip". Save only if the user picks "Checkpoint". When the user says "checkpoint" themselves, save at once, without asking.
+const manualCode = `- In Claude Code, alog gives the session its key when it starts ("alog (manual mode)" in the session's context), for the decision graph of this folder, together with that graph's current point. Pass that key to every alog tool. A folder with no decision graph yet gets no key: its first checkpoint goes without one, with folder and session set as alog named them. alog makes the folder's graph then and gives the session its key: pass that key from then on. A session with no folder gets no key: its first checkpoint goes without one, with graph set to a short name for the idea. alog starts the graph and gives the session its key: pass that key from then on. Never ask the user to start a graph or to "use alog".
+- ` + offerRule + ` In Claude Code, offer it at the end of your reply with the AskUserQuestion tool: header "alog", question "alog: save a checkpoint?", options "Checkpoint" (with a description of what it would save, in a few words) and "Skip". Save only if the user picks "Checkpoint". When the user says "checkpoint" themselves, save at once, without asking.
 - alog's hooks don't save turns in manual mode: only checkpoints the user asks for reach the memory graph.
 `
 
@@ -101,7 +102,9 @@ func (t tools) manualCheckpointTool() mcp.Tool {
 			"Only when the user explicitly asks for a checkpoint.",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{
 			"key":               str("This chat's alog key. Leave it out only for a chat with no key yet, and send graph instead."),
-			"graph":             str("Only for a chat with no key: a short name for the idea, e.g. \"Multi-tenant SaaS\". alog starts that graph and gives this chat its key."),
+			"graph":             str("Only for a chat with no key and no folder: a short name for the idea, e.g. \"Multi-tenant SaaS\". alog starts that graph and gives this chat its key."),
+			"folder":            str("Only for a Claude Code session with no key in a folder alog named: that folder. alog makes the folder's decision graph and gives this session its key."),
+			"session":           str("With folder: the session id alog named at the session's start."),
 			"base":              str("The id of the current point this changes, from the context (empty for the first checkpoint)."),
 			"title":             str("A short title for the point, e.g. \"Agency pricing\". Needed for every checkpoint but options or a bare pick."),
 			"summary":           str("Where things stand, in a sentence or two."),
@@ -128,6 +131,8 @@ func (t tools) manualCheckpoint(args json.RawMessage, client string) (string, er
 	var a struct {
 		Key              string
 		Graph            string
+		Folder           string
+		Session          string
 		Base             string
 		Title            string
 		Summary          string
@@ -152,7 +157,7 @@ func (t tools) manualCheckpoint(args json.RawMessage, client string) (string, er
 	}
 	started := ""
 	if strings.TrimSpace(a.Key) == "" {
-		key, msg, err := t.startUnkeyed(a.Graph, a.Title, client)
+		key, msg, err := t.startUnkeyed(a.Folder, a.Session, a.Graph, a.Title, client)
 		if err != nil {
 			return "", err
 		}
@@ -172,35 +177,47 @@ func (t tools) manualCheckpoint(args json.RawMessage, client string) (string, er
 		AddQuestions: a.AddQuestions, ModifyQuestions: a.ModifyQuestions, ResolveQuestions: a.ResolveQuestions,
 		Intent: a.Intent, BranchName: a.BranchName, Options: options, Pick: strings.TrimSpace(a.Pick),
 	})
+	if started != "" {
+		started += " "
+	}
+	if err != nil {
+		// A chat that just got its key must keep it, whatever went wrong.
+		return "", fmt.Errorf("%s%w", started, checkpointError(s, g, a.Key, err))
+	}
+	return started + pointMessage(s, g, r), nil
+}
+
+// checkpointError says what to do when a checkpoint saved nothing.
+func checkpointError(s *brain.Space, g brain.Graph, key string, err error) error {
 	var stale *brain.PointStaleError
 	var up *brain.CatchUpError
 	switch {
 	case errors.As(err, &up):
-		return "", catchUpMessage(s, g, a.Key, up)
+		return catchUpMessage(s, g, key, up)
 	case errors.As(err, &stale):
-		return "", fmt.Errorf("nothing saved: this chat's current point is now %s, not %s (another save got there first). Call context, then send the change again against the current point", stale.Current, orStart(stale.Base))
+		return fmt.Errorf("nothing saved: this chat's current point is now %s, not %s (another save got there first). Call context, then send the change again against the current point", stale.Current, orStart(stale.Base))
 	case errors.Is(err, brain.ErrInvalidDelta):
-		return "", fmt.Errorf("nothing saved: %v. Take the ids from this chat's context and send it again", err)
-	case err != nil:
-		if started != "" {
-			return "", fmt.Errorf("%s %w", started, behind(err))
-		}
-		return "", behind(err)
+		return fmt.Errorf("nothing saved: %v. Take the ids from this chat's context and send it again", err)
 	}
-	if started != "" {
-		started += " "
-	}
-	return started + pointMessage(s, g, r), nil
+	return behind(err)
 }
 
 // ChatsSpace holds the graphs started by chats that had no key: a Desktop
 // chat, or a Claude Code session with no folder.
 const ChatsSpace = "Chats"
 
-// startUnkeyed starts a graph for a chat's first checkpoint when the chat has
-// no key, named name (else the point's title), in ChatsSpace. It returns the
+// startUnkeyed gives a chat with no key its graph at its first checkpoint: a
+// Claude Code folder's decision graph, made now if it has none, or else a new
+// graph named name (else the point's title) in ChatsSpace. It returns the
 // chat's new key and a line telling Claude to use it.
-func (t tools) startUnkeyed(name, title, client string) (string, string, error) {
+func (t tools) startUnkeyed(folder, session, name, title, client string) (string, string, error) {
+	if folder = strings.TrimSpace(folder); folder != "" {
+		key, s, g, err := capture.FolderKey(t.home, folder, strings.TrimSpace(session), source(client))
+		if err != nil {
+			return "", "", fmt.Errorf("nothing saved: %v. Send the checkpoint again with the folder and session alog named, or with graph instead", err)
+		}
+		return key, fmt.Sprintf("This folder's decision graph is %q in space %q. This session's alog key is `%s`: pass it to every alog tool from now on.", g.Name, s.Info.Name, key), nil
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = strings.TrimSpace(title)

@@ -70,7 +70,7 @@ const maxBody = 256 << 10
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	files, _ := fs.Sub(static, "static")
-	mux.Handle("GET /", http.FileServerFS(files))
+	mux.Handle("GET /", pages(files))
 	mux.HandleFunc("GET /api/log", s.apiLog)
 	mux.HandleFunc("GET /api/show/{ref}", s.apiShow)
 	mux.HandleFunc("GET /api/patch/{ref}", s.apiPatch)
@@ -288,4 +288,25 @@ func fail(w http.ResponseWriter, err error, code int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+// pages serves the static files, and the page itself for the app's paths
+// (/g/…, /s/…, /q/…, /why/…), which the page routes in the browser.
+func pages(files fs.FS) http.Handler {
+	static := http.FileServerFS(files)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/g" || strings.HasPrefix(p, "/g/") || strings.HasPrefix(p, "/s/") || strings.HasPrefix(p, "/q/") || strings.HasPrefix(p, "/why/") {
+			index, err := fs.ReadFile(files, "index.html")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(index)
+			return
+		}
+		static.ServeHTTP(w, r)
+	})
 }

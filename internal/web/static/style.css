@@ -9,6 +9,7 @@
   --accent: #3d5bd9; --accent-soft: #edf0fd; --sel: #e8ecfc;
   --ok: #18794a; --ok-soft: #e6f4ec; --add-bg: #e8f5ec; --add: #145c35; --del-bg: #fcebea; --del: #9a1f1a; --hunk: #6247c2;
   --warn: #a8480b; --warn-soft: #fff3e3; --danger: #b42318; --danger-soft: #fdecea;
+  --opt: #b4307f; --opt-soft: #fbe9f3;
   --shadow: 0 1px 2px rgba(20, 20, 15, 0.05), 0 1px 1px rgba(20, 20, 15, 0.03);
 }
 :root[data-theme="dark"] {
@@ -17,6 +18,7 @@
   --accent: #8ea2ff; --accent-soft: #232842; --sel: #252a40;
   --ok: #6fcf97; --ok-soft: #17291f; --add-bg: #15291d; --add: #8fe0ae; --del-bg: #2e1717; --del: #f2a8a8; --hunk: #b9a8ff;
   --warn: #f5b86b; --warn-soft: #2e2416; --danger: #ff9b91; --danger-soft: #331b19;
+  --opt: #f28cc6; --opt-soft: #321a28;
   --shadow: none;
 }
 * { box-sizing: border-box; }
@@ -315,23 +317,35 @@ body.gv-split .timeline, body.gv-full .timeline { display: flex; flex-direction:
 .gedges .line.off { stroke: var(--faint); stroke-dasharray: 5 5; stroke-width: 1.5; }
 .gedges marker path { fill: var(--accent); }
 .gedges marker.off path { fill: var(--faint); }
+/* Line handles: hover a line to see them. Middle dot bends it (filled once
+   bent), end dots move an end to another side of its card. */
+.gedges .hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.gedges .ge.on .line, .gedges .ge.on .link { stroke-width: 2.75; }
+.ghandles .gh-set { display: none; }
+.ghandles .gh-set.on { display: inline; }
+.ghandles .gh { pointer-events: all; fill: var(--panel); stroke: var(--accent); stroke-width: 1.5; cursor: grab; }
+.ghandles .gh-end { stroke: var(--muted); }
+.ghandles .gh-mid.bent { fill: var(--accent); }
+.ghandles .gh:hover { stroke-width: 2.5; }
+.gcanvas.bending, .gcanvas.bending .gh { cursor: grabbing; }
 .gn { position: absolute; width: 232px; min-height: 64px; padding: 8px 10px 8px 12px; background: var(--panel); border: 1px solid var(--line);
   border-radius: 10px; box-shadow: var(--shadow); color: var(--text); cursor: pointer;
-  display: grid; grid-template-columns: 1em 1em 1fr; gap: 4px 6px; align-content: start; }
+  display: block; }
 .gn:hover { border-color: var(--faint); text-decoration: none; }
 .gn.gn-dec { border-left: 3px solid var(--accent); padding-left: 10px; }
-.gn .mark { color: var(--accent); text-align: center; font-size: 13px; line-height: 1.45; }
-.gn.head .mark { color: var(--ok); }
-.gn .kind { text-align: center; font-size: 12px; line-height: 1.55; color: var(--muted); }
+/* One icon, inline at the start of the title, so wrapped lines use the full width. */
+.gn .kind { display: inline-block; min-width: 1em; margin-right: 5px; text-align: center; font-size: 12px; color: var(--muted); }
+.gn .kind svg { vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .gn .kind.k-decision { color: var(--accent); }
 .gn .t { font-size: 13px; font-weight: 500; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .gn.head .t { font-weight: 600; }
-.gn .sub { grid-column: 3; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.gn .sub { margin-top: 4px; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; }
 .gn .sub .time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .gn.head { box-shadow: 0 0 0 2px var(--ok); border-color: transparent; }
-.gn.sel { background: var(--sel); border-color: var(--accent); }
+/* Selected: the card keeps its own border; a ring outside it shows the selection. */
+.gn.sel { background: var(--sel); outline: 2px solid var(--accent); outline-offset: 3px; }
 .gn.inactive { border-style: dashed; background: var(--raised); box-shadow: none; }
-.gn.inactive .t, .gn.inactive .mark, .gn.inactive .kind { color: var(--faint); }
+.gn.inactive .t, .gn.inactive .kind { color: var(--faint); }
 .gn.inactive.gn-dec { border-left: 3px dashed var(--faint); }
 .gn.dragging { cursor: grabbing; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); z-index: 2; }
 .gfoot { position: absolute; left: 12px; bottom: 10px; font-size: 11.5px; color: var(--faint); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 3px 9px; pointer-events: none; }
@@ -358,7 +372,7 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 
 /* Branches: a tag above each tip; live lines read as solid, abandoned ones fade. */
 .gtip { font-size: 11px; padding: 0 7px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); white-space: nowrap; }
-.gn .gtip { position: absolute; left: 10px; top: -10px; max-width: 210px; overflow: hidden; text-overflow: ellipsis; line-height: 18px; }
+.gn .gtip { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 18px; }
 .gtip-selected { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
 .gtip-live { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .gtip-parked { border-style: dashed; }
@@ -370,11 +384,11 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .banner ul { margin: 6px 0; padding-left: 18px; }
 
 /* ---------- decision points (manual mode) ---------- */
-.gn.gn-point { border-left: 3px solid var(--accent); padding-left: 10px; }
+/* A point has no coloured edge: its ◈ icon marks it. */
 .gn .kind.k-point, .gnode .kind.k-point { color: var(--accent); }
-.gn.inactive.gn-point { border-left: 3px dashed var(--faint); }
-.gn.inactive.line-live.gn-point { border-left: 3px solid var(--accent); }
-.gn.gn-old { background: var(--raised); border-left-color: var(--warn); border-left-style: dashed; }
+/* Merged: a faint amber hatch and git's merge icon. Amber edges belong to the copy pair. */
+.gn.gn-old { background: repeating-linear-gradient(135deg, var(--warn-soft) 0 6px, var(--raised) 6px 12px); }
+.gn.gn-old .t .kind { color: var(--warn); }
 .gn.gn-old .t { color: var(--muted); }
 .gnode.gold .t { color: var(--muted); }
 .badge.pt-old { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
@@ -385,14 +399,12 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .gedges .link { fill: none; stroke-width: 1.75; }
 .gedges .link.rep { stroke: var(--warn); stroke-dasharray: 6 4; }
 .gedges marker.rep path { fill: var(--warn); }
-.pt-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
-.pt-key-rep { color: var(--warn); }
 .pt-rel { font-size: 12.5px; margin-top: 4px; color: var(--muted); }
 .pt-rel-rep { color: var(--warn); }
 .pt-rel a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .banner.pt-history { border-color: var(--warn); }
 .decision.pt-dec { padding: 9px 12px; }
-.decision.pt-new { border-left-color: var(--ok); }
+.decision.pt-new, .decision.pt-accepted { border-left-color: var(--ok); }
 .decision.pt-changed { border-left-color: var(--warn); }
 .decision.pt-gone { border-left-color: var(--danger); background: var(--raised); box-shadow: none; }
 .decision.pt-gone .what { color: var(--muted); font-weight: 500; }
@@ -411,21 +423,54 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .pt-resolved { list-style: none; padding-left: .4em; color: var(--muted); }
 .pt-branches { list-style: none; margin: 0; padding: 0; }
 .pt-branches li { padding: 6px 0; border-bottom: 1px solid var(--line); }
-.gn .pt-corner { position: absolute; right: 10px; bottom: -10px; display: flex; gap: 4px; }
-.gn .pt-corner:empty { display: none; }
-.gn .pt-corner .badge { line-height: 18px; background-color: var(--panel); }
-.gn .pt-corner .badge.pt-old { background: var(--warn-soft); }
+.gn .gn-chips { position: absolute; right: 10px; top: -10px; max-width: 212px; display: flex; justify-content: flex-end; gap: 4px; }
+.gn .gn-chips:empty { display: none; }
+.gn .gn-chips .badge { flex: none; line-height: 18px; background-color: var(--panel); }
+.gn .gn-chips .badge.pt-old { background: var(--warn-soft); }
 .gnode .badge.pt-old, .gnode .badge.pt-rep { margin-left: 4px; }
 .pt-tips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; }
 
-/* The head: a green left border; opened (clicked), a full green border. */
-.gn.head { box-shadow: var(--shadow); border-color: var(--line); border-left: 3px solid var(--ok); padding-left: 10px; }
-.gn.head.sel { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
+/* The head: drawn like any point (its green dot and branch pill mark it);
+   selected, its ring is green. */
+.gn.head { box-shadow: var(--shadow); border-color: var(--line); }
+.gn.head .t .kind { color: var(--ok); }
+.gn.head.sel { outline-color: var(--ok); }
+/* A copy and the point it copies share an amber top edge: dashed on the original, solid on the copy. */
+.gn.gn-copysrc { border-top: 3px dashed var(--warn); }
+.gn.gn-copy { border-top: 3px solid var(--warn); }
 
 /* Beside the line: side topics and options nobody picked. */
 .gn.gn-side { background: var(--raised); border-style: dashed; opacity: 0.78; }
 .gn.gn-side .t { color: var(--muted); }
 .gn.gn-side.sel { opacity: 1; }
-.badge.pt-opt { color: var(--accent); border-color: var(--accent); background: transparent; }
+.badge.pt-opt { color: var(--opt); border-color: var(--opt); background: var(--opt-soft); }
+/* An open option: its own colour on the card and the line to it. */
+.gn.gn-side.gn-opt { border-color: var(--opt); border-left: 3px dashed var(--opt); padding-left: 10px; opacity: .9; }
+.gedges .line.opt { stroke: var(--opt); stroke-dasharray: 5 5; stroke-width: 1.5; }
+.gedges marker.opt path { fill: var(--opt); }
+/* Legend: each key is a small sample drawn like the canvas. */
+.lg { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+.lg + .lg { margin-top: 4px; }
+.lg .k { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.lg .lg-h { color: var(--faint); text-transform: uppercase; letter-spacing: .04em; font-size: 10px; min-width: 62px; }
+.lg .sw-card { width: 18px; height: 12px; border-radius: 3px; background: var(--panel); border: 1px solid var(--line); }
+.lg .sw-head { color: var(--ok); font-size: 13px; line-height: 1; }
+.lg .sw-point { color: var(--accent); font-size: 13px; line-height: 1; }
+.lg .sw-copysrc { border-top: 3px dashed var(--warn); }
+.lg .sw-copy { border-top: 3px solid var(--warn); }
+.lg .sw-sel { outline: 1.5px solid var(--ok); outline-offset: 2px; }
+.lg .sw-side { border-style: dashed; background: var(--raised); opacity: .78; }
+.lg .sw-opt { border-color: var(--opt); border-left: 3px dashed var(--opt); opacity: .9; }
+.lg .sw-old { background: repeating-linear-gradient(135deg, var(--warn-soft) 0 3px, var(--raised) 3px 6px); border-color: var(--warn); }
+.lg .sw-ln { width: 22px; height: 0; border-top: 2px solid var(--accent); }
+.lg .sw-ln.off { border-top: 1.5px dashed var(--faint); }
+.lg .sw-ln.rep { border-top: 1.75px dashed var(--warn); }
+.lg .sw-pill { font-size: 10px; line-height: 14px; padding: 0 6px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); }
+.lg .sw-pill.sel { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
+.lg .sw-pill.sw-live { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.lg .sw-pill.parked { border-style: dashed; }
+.lg .sw-pill.aband { border-style: dashed; color: var(--faint); }
+.lg .sw-pill.opt { color: var(--opt); border-color: var(--opt); background: var(--opt-soft); }
+.lg .sw-pill.aside { background: var(--raised); }
 .badge.pt-aside { color: var(--muted); border-color: var(--line); background: var(--raised); }
 .gnode .badge.pt-opt, .gnode .badge.pt-aside { margin-left: 4px; }

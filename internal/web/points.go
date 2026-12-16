@@ -30,7 +30,8 @@ type pointRef struct {
 // decisionView is one of the point's decisions, with its change.
 type decisionView struct {
 	brain.PointDecision
-	// Change is "new", "changed" or "same", against the predecessor.
+	// Change is "new", "changed", "accepted" (the user took up the agent's
+	// proposal as it was) or "same", against the predecessor.
 	Change string `json:"change"`
 	// Was is the decision in the predecessor, when it changed.
 	Was *brain.PointDecision `json:"was,omitempty"`
@@ -134,7 +135,7 @@ func viewPoint(nodes []brain.Node, n brain.Node) pointView {
 		if was, had := before[d.ID]; !had {
 			dv.Change = "new"
 		} else if !sameDecision(was, d) {
-			dv.Change = "changed"
+			dv.Change = changeKind(was, d)
 			dv.Was = &was
 		}
 		v.Decisions = append(v.Decisions, dv)
@@ -205,7 +206,9 @@ func versions(line []brain.Node, id string) []decisionVersion {
 		}
 		if len(out) > 0 {
 			last := out[len(out)-1]
-			if last.Topic == d.Topic && last.Choice == d.Choice && last.Why == d.Why {
+			// A new reason, or the user accepting the agent's proposal,
+			// isn't a new version: only a different choice or topic is.
+			if last.Topic == d.Topic && last.Choice == d.Choice {
 				continue
 			}
 		}
@@ -229,6 +232,16 @@ func findDecision(list []brain.PointDecision, id string) (brain.PointDecision, b
 func hasDecision(list []brain.PointDecision, id string) bool {
 	_, ok := findDecision(list, id)
 	return ok
+}
+
+// changeKind names how a decision differs from the point before:
+// "accepted" when the user took up the agent's proposal as it was (same
+// topic and choice), which isn't a change of mind, and "changed" otherwise.
+func changeKind(was, d brain.PointDecision) string {
+	if was.By == brain.ByAgent && d.By != brain.ByAgent && was.Topic == d.Topic && was.Choice == d.Choice {
+		return "accepted"
+	}
+	return "changed"
 }
 
 func sameDecision(a, b brain.PointDecision) bool {

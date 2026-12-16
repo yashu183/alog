@@ -47,7 +47,7 @@ func cmdWeb(args []string) error {
 	}
 	url := "http://" + ln.Addr().String() + "/"
 	if srv.Eng == nil {
-		url += "#/g"
+		url += "g"
 	}
 	fmt.Fprintf(os.Stderr, "alog web: %s  (this machine only; Ctrl-C to stop)\n", url)
 	if *open {

@@ -2,9 +2,11 @@ package web
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"alog/internal/brain"
@@ -90,5 +92,27 @@ func TestDeleteRepoSpaceNeedsItsGraphsGone(t *testing.T) {
 	}
 	if _, err := os.Stat(brain.RepoDir(dir)); !os.IsNotExist(err) {
 		t.Fatal("the repo space is still there")
+	}
+}
+
+// The app's paths serve the page itself, so a link like /g/chats/g1 works
+// when opened or reloaded. Static files and unknown paths are unchanged.
+func TestAppPathsServeThePage(t *testing.T) {
+	h := (&Server{}).Handler()
+	get := func(path string) (int, string) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec.Code, rec.Body.String()
+	}
+	for _, p := range []string{"/", "/g", "/g/chats/g7e13f410", "/g/chats/g7e13f410/n1234abcd", "/s/abc", "/q/pricing", "/why/app.go%3A2"} {
+		if code, body := get(p); code != 200 || !strings.Contains(body, `<script src="/app.js"`) {
+			t.Errorf("%s: %d %.80q", p, code, body)
+		}
+	}
+	if code, body := get("/app.js"); code != 200 || strings.Contains(body, "<html") {
+		t.Errorf("/app.js: %d", code)
+	}
+	if code, _ := get("/nope.txt"); code != 404 {
+		t.Errorf("/nope.txt: %d", code)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"alog/internal/brain"
+	"alog/internal/capture"
 	"alog/internal/config"
 	"alog/internal/engine"
 	"alog/internal/mcp"
@@ -49,6 +50,15 @@ func hook(t *testing.T, payload map[string]any) string {
 			t.Fatalf("hook %v: %v", payload["hook_event_name"], err)
 		}
 	})
+}
+
+// seedFolder makes a folder's decision graph, as its first checkpoint would,
+// so that sessions starting there get their key at once.
+func seedFolder(t *testing.T, home, folder string) {
+	t.Helper()
+	if _, _, err := capture.FolderGraph(home, folder); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // sessionStart runs the SessionStart hook and returns the context Claude Code
@@ -209,6 +219,7 @@ func TestManualClaudeCodeTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	seedFolder(t, home, folder)
 	start := sessionStart(t, "s1", folder, "startup")
 	m := ctxKeyRe.FindStringSubmatch(start)
 	if m == nil || !strings.Contains(start, `"Decisions" in space "freelancer-saas"`) || !strings.Contains(start, "This graph is new") {
@@ -237,7 +248,7 @@ func TestManualClaudeCodeTerminal(t *testing.T) {
 
 	c := client{t: t, srv: mcpServer(home, folder, config.ModeManual), name: "claude-code"}
 	ins := c.instructions()
-	for _, want := range []string{"AskUserQuestion", `"Save a checkpoint?"`, `"Checkpoint"`, `"Skip"`, "Always offer a checkpoint", "manual mode", `"alternative"`, "Never infer it", "is just a change"} {
+	for _, want := range []string{"AskUserQuestion", `question "alog: save a checkpoint?"`, `header "alog"`, `"Checkpoint"`, `"Skip"`, "Always offer a checkpoint", "manual mode", `"alternative"`, "Never infer it", "is just a change"} {
 		if !strings.Contains(ins, want) {
 			t.Errorf("Claude Code instructions lack %q", want)
 		}
@@ -363,6 +374,7 @@ func TestManualDesktopCodeTab(t *testing.T) {
 	// A folder: the same graph for every session in it.
 	folder := filepath.Join(t.TempDir(), "agency-crm")
 	_ = os.MkdirAll(folder, 0o755)
+	seedFolder(t, home, folder)
 	a := ctxKeyRe.FindStringSubmatch(sessionStart(t, "tab2", folder, "startup"))[1]
 	b := ctxKeyRe.FindStringSubmatch(sessionStart(t, "tab3", folder, "startup"))[1]
 	_, ga, _, _ := brain.FindKey(home, a)
@@ -510,6 +522,7 @@ func TestManualProjectKeepsSnapshots(t *testing.T) {
 		t.Fatal("manual mode distills decisions from turns")
 	}
 
+	seedFolder(t, home, dir)
 	start := sessionStart(t, "p1", dir, "startup")
 	key := ctxKeyRe.FindStringSubmatch(start)[1]
 	ds, dg, _, _ := brain.FindKey(home, key)
@@ -578,6 +591,7 @@ func TestManualTwoSessionsCatchUp(t *testing.T) {
 	home := manualHome(t, config.ModeManual)
 	folder := filepath.Join(t.TempDir(), "freelancer-saas")
 	_ = os.MkdirAll(folder, 0o755)
+	seedFolder(t, home, folder)
 	k1 := ctxKeyRe.FindStringSubmatch(sessionStart(t, "s1", folder, "startup"))[1]
 	k2 := ctxKeyRe.FindStringSubmatch(sessionStart(t, "s2", folder, "startup"))[1]
 	c := client{t: t, srv: mcpServer(home, folder, config.ModeManual), name: "claude-code"}
@@ -654,4 +668,51 @@ func TestManualAsideAndOptions(t *testing.T) {
 		t.Fatalf("after the pick: tip %s head %s", tip, head)
 	}
 	c.fails("checkpoint", map[string]any{"key": key, "base": m[1], "intent": "aside", "title": "x"}, "summary")
+}
+
+// A Claude Code session in a folder makes nothing until the user's first
+// checkpoint: that checkpoint names the folder and session alog gave at the
+// start, makes the folder's graph, and gives the session its key, which a
+// resume keeps. Later sessions get their key at the start.
+func TestManualFolderGraphAtFirstCheckpoint(t *testing.T) {
+	home := manualHome(t, config.ModeManual)
+	folder := filepath.Join(t.TempDir(), "bind_tools_poc")
+	_ = os.MkdirAll(folder, 0o755)
+
+	start := sessionStart(t, "s1", folder, "startup")
+	if ctxKeyRe.MatchString(start) || !strings.Contains(start, "has no decision graph yet") {
+		t.Fatalf("session start:\n%s", start)
+	}
+	hook(t, map[string]any{"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": folder, "prompt": "what is bind_tools?"})
+	hook(t, map[string]any{"hook_event_name": "Stop", "session_id": "s1", "cwd": folder, "last_assistant_message": "It binds tools."})
+	if spaces, _ := brain.ListSpaces(home); len(spaces) != 0 {
+		t.Fatalf("a session without a checkpoint made %d spaces", len(spaces))
+	}
+	m := regexp.MustCompile(`folder set to ("[^"]+") and session set to ("[^"]+")`).FindStringSubmatch(start)
+	if m == nil {
+		t.Fatalf("no folder and session to send:\n%s", start)
+	}
+	var dir, session string
+	_ = json.Unmarshal([]byte(m[1]), &dir)
+	_ = json.Unmarshal([]byte(m[2]), &session)
+
+	c := client{t: t, srv: mcpServer(home, folder, config.ModeManual), name: "claude-code"}
+	c.fails("checkpoint", map[string]any{"folder": dir, "session": "", "title": "Tools", "add": []any{addDecision("Tools", "bind_tools")}}, "isn't the one alog named")
+	c.fails("checkpoint", map[string]any{"folder": filepath.Join(dir, "nope"), "session": session, "title": "Tools", "add": []any{addDecision("Tools", "bind_tools")}}, "isn't a folder")
+	if spaces, _ := brain.ListSpaces(home); len(spaces) != 0 {
+		t.Fatal("a refused first checkpoint made a space")
+	}
+	first := c.ok("checkpoint", map[string]any{"folder": dir, "session": session, "title": "Tools", "add": []any{addDecision("Tools", "bind_tools")}})
+	p1 := saved(t, first)
+	key := ctxKeyRe.FindStringSubmatch(first)[1]
+	ks, kg, _, err := brain.FindKey(home, key)
+	if err != nil || ks.Info.Name != "bind_tools_poc" || kg.Name != "Decisions" || kg.Head != p1 {
+		t.Fatalf("first checkpoint: %v %q %+v\n%s", err, ks.Info.Name, kg, first)
+	}
+	if again := sessionStart(t, "s1", folder, "resume"); !strings.Contains(again, "`"+key+"`") || !strings.Contains(again, "**Current point:** "+p1) {
+		t.Fatalf("resume:\n%s", again)
+	}
+	if s2 := sessionStart(t, "s2", folder, "startup"); !ctxKeyRe.MatchString(s2) || strings.Contains(s2, "`"+key+"`") {
+		t.Fatalf("second session:\n%s", s2)
+	}
 }

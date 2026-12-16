@@ -11,7 +11,7 @@ const enc = encodeURIComponent;
 const g = { space: "", graph: "", node: "", data: null, seen: "", busy: false, flash: null, keepFlash: false };
 let lastSpaces = { spaces: [] }, lastSpacesSeen = ""; // what the graph list last showed
 
-const graphPath = (space, graph, node) => "#/g/" + [space, graph, node].filter(Boolean).map(enc).join("/");
+const graphPath = (space, graph, node) => "/g/" + [space, graph, node].filter(Boolean).map(enc).join("/");
 const nodeAPI = (id, action) => `/api/node/${enc(g.space)}/${enc(g.graph)}/${enc(id)}${action ? "/" + action : ""}`;
 const graphAPI = (action) => `/api/graph/${enc(g.space)}/${enc(g.graph)}${action ? "/" + action : ""}`;
 const kindIcon = (k) => (KIND[k] || ["·"])[0];
@@ -102,6 +102,24 @@ async function loadGraph() {
 
 // graphRefresh redraws when a chat checkpoints or another tab changes the
 // graph, unless a form or confirmation is open.
+// legend explains the canvas with small samples drawn in its own colours.
+function legend(points) {
+  const key = (sample, label) => el("span", { class: "k" }, sample, label);
+  const card = (cls) => el("span", { class: "sw-card " + cls });
+  const pill = (cls, text) => el("span", { class: "sw-pill " + cls }, text);
+  const ln = (cls) => el("span", { class: "sw-ln " + cls });
+  const row = (title, ...keys) => el("div", { class: "lg" }, el("span", { class: "lg-h" }, title), ...keys);
+  return el("div", { class: "legend-rows" },
+    row("Points", key(el("span", { class: "sw-head" }, "◈"), "head"), key(card("sw-sel"), "selected head"),
+      points ? key(el("span", { class: "sw-point" }, "◈"), "decision point") : key(card(""), "node"),
+      points && key([card("sw-copysrc"), "→", card("sw-copy")], "original → copy"),
+      points && key(card("sw-old"), "merged"),
+      points && key(card("sw-side sw-opt"), pill("opt", "option")),
+      points && key(card("sw-side"), pill("aside", "side topic"))),
+    row("Lines", key(ln(""), "selected path"), key(ln("off"), "other lines"), points && key(ln("rep"), "merged into")),
+    row("Branches", pill("sel", "selected"), pill("sw-live", "live"), pill("parked", "parked"), pill("aband", "abandoned")));
+}
+
 async function graphRefresh() {
   if (!g.space || !g.graph) { await showSpaces(true); return; }
   if (!(await loadGraph())) return;
@@ -112,14 +130,14 @@ async function graphRefresh() {
 
 async function reload(hash) {
   g.seen = "";
-  if (hash && hash !== location.hash) { g.keepFlash = true; location.hash = hash; return; }
-  await graphRoute(location.hash.slice(1));
+  if (hash && hash !== location.pathname) { g.keepFlash = true; go(hash); return; }
+  await graphRoute(location.pathname);
 }
 
 // ---------- spaces ----------
 
 function backLink() {
-  return el("a", { class: "gback", href: "#/g" }, "← All memory");
+  return el("a", { class: "gback", href: "/g" }, "← All memory");
 }
 
 async function showSpaces(quiet) {
@@ -249,7 +267,7 @@ function newGraphForm(space) {
   ], "Create graph", async (v) => {
     const r = await post(`/api/graph/${enc(space)}`, { name: v.name });
     g.busy = false;
-    location.hash = graphPath(space, r.graph.id);
+    go(graphPath(space, r.graph.id));
   }, () => { g.busy = false; showSpaces(); }));
 }
 
@@ -292,9 +310,7 @@ function renderTree() {
     el("div", { class: "ghead-text" }, backLink(),
       el("div", { class: "gname" }, el("a", { href: graphPath(g.space, g.graph) }, d.graph.name)),
       el("div", { class: "muted small" }, `${d.space.name} · ${plural(d.nodes.length, "node", "nodes")}`),
-      d.nodes.length > 0 && el("div", { class: "legend" }, "◉ head  ● selected path  ○ other lines  ⎇ branch: solid live, dashed parked or abandoned"),
-      hasPoints() && el("div", { class: "legend pt-legend" }, "◈ decision point, never edited  ",
-        el("span", { class: "pt-key pt-key-rep" }, "⇢ merged into"), "  ", el("span", { class: "pt-key" }, "◌ side topic · option: beside the line, dimmed")),
+      d.nodes.length > 0 && legend(hasPoints()),
       reviewBanner(d)),
     d.nodes.length > 0 && viewSwitch());
   setGraphView(view);
@@ -309,16 +325,16 @@ function renderTree() {
   }
   const box = el("div", { class: "gcanvas-box" });
   timeline.replaceChildren(head, box);
-  const canvas = renderCanvas(box, view === "split" ? "LR" : "TB");
+  // Both views draw the graph top to bottom.
+  const canvas = renderCanvas(box, "TB");
   placeDetail(view === "full" ? canvas : null);
 }
 
-// ---------- the view switch: graph beside the details, full-page graph, or list ----------
+// ---------- the view switch: graph beside the details, or full-page graph ----------
 
 const GVIEWS = [
   ["split", "Split", "The graph, with the details beside it"],
   ["full", "Full", "The graph across the page, details floating on top"],
-  ["list", "List", "An indented list"],
 ];
 let gview = (() => { try { return localStorage.getItem("alog.gview") || "split"; } catch { return "split"; } })();
 if (!GVIEWS.some(([v]) => v === gview)) gview = "split";
@@ -462,7 +478,7 @@ async function showNode(id, quiet) {
     parts.push(el("h2", {}, "Code"));
     parts.push(el("p", {}, `An agent turn${n.source ? " by " + n.source : ""}. `,
       g.space === "repo" && session.timeline
-        ? el("a", { href: `#/s/${n.snapshot}`, class: "mono" }, `See the prompt, decisions and diff of snapshot ${short(n.snapshot)}`)
+        ? el("a", { href: `/s/${n.snapshot}`, class: "mono" }, `See the prompt, decisions and diff of snapshot ${short(n.snapshot)}`)
         : el("span", { class: "mono" }, `snapshot ${short(n.snapshot)}`)));
   }
   parts.push(el("section", { class: "sec" },
@@ -495,7 +511,7 @@ function nodeMarkdown(n) {
 
 // byOf says who made a decision: [badge, explanation, style], or null.
 function byOf(c) {
-  if (c.by === "user" && c.proposed_by === "agent") return ["you accepted", "the agent proposed this, and you accepted it", "user"];
+  if (c.by === "user" && c.proposed_by === "agent") return ["you confirmed", "the agent proposed this, and you confirmed it", "user"];
   if (c.by === "user") return ["you decided", "you said this", "user"];
   if (c.by === "agent") return ["agent proposed", "the agent proposed this and you haven't answered it yet", "agent"];
   return null;
@@ -511,7 +527,7 @@ function choiceCard(c, extra) {
   return el("div", { class: "decision" },
     el("div", { class: "what" }, mdLine(c.choice)),
     by && el("div", { class: "row" }, "who ", el("b", {}, by[0]), el("span", { class: "muted" }, ` · ${by[1]}`)),
-    c.accepted && el("div", { class: "row evidence" }, "you accepted it with ", el("q", {}, c.accepted)),
+    c.accepted && el("div", { class: "row evidence" }, "you confirmed it with ", el("q", {}, c.accepted)),
     c.why && el("div", { class: "row" }, "why ", el("b", {}, mdLine(c.why))),
     (c.rejected || []).map((r) => el("div", { class: "row" }, "rejected ", el("b", {}, mdLine(r)))),
     c.evidence && el("div", { class: "row evidence" }, "from the conversation ", el("q", {}, c.evidence)),
@@ -749,8 +765,8 @@ function forgetGraph(t) {
     try {
       await post(`/api/graph/${enc(t.space)}/${enc(t.graph)}/forget`, { name: input.value });
       g.busy = false;
-      if (location.hash === "#/g") { g.flash = null; await showSpaces(); showFlash({ ok: `Forgot the graph “${name}”.` }); }
-      else { g.flash = { ok: `Forgot the graph “${name}”.` }; g.keepFlash = true; location.hash = "#/g"; }
+      if (location.pathname === "/g") { g.flash = null; await showSpaces(); showFlash({ ok: `Forgot the graph “${name}”.` }); }
+      else { g.flash = { ok: `Forgot the graph “${name}”.` }; g.keepFlash = true; go("/g"); }
     } catch (e) { err.hidden = false; err.textContent = e.message; go.disabled = false; }
   });
   detail.replaceChildren(f);
