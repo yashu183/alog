@@ -79,12 +79,13 @@ async function graphRoute(raw) {
   const parts = raw.split("/").slice(2).map(decodeURIComponent); // "/memory/space/graph/node"
   const [space = "", graph = "", node = ""] = parts;
   const moved = space !== g.space || graph !== g.graph;
-  if (moved) { g.data = null; g.seen = ""; }
+  if (moved) { g.data = null; g.seen = ""; g.after = null; }
   if (moved || node !== g.node) { g.busy = false; if (!g.keepFlash) g.flash = null; }
   g.keepFlash = false;
   g.space = space; g.graph = graph; g.node = node;
   selected = "";
   if (!space || !graph) { graphLeave(); return showSpaces(); }
+  if (!lastSpaces.spaces.length) { try { lastSpaces = await api("/api/spaces"); } catch { /* the breadcrumb falls back to Memory */ } }
   try { await loadGraph(); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); timeline.replaceChildren(backLink()); return; }
   renderTree();
@@ -120,6 +121,28 @@ function legend(points) {
     row("Branches", pill("sel", "selected"), pill("sw-live", "live"), pill("parked", "parked"), pill("aband", "abandoned")));
 }
 
+// legendToggle is the Legend button: it opens the legend over the canvas, and
+// the × or Esc closes it. Open or closed is remembered.
+let legendOpen = (() => { try { return localStorage.getItem("alog.legend") === "open"; } catch { return false; } })();
+function legendToggle(points) {
+  const caret = el("span", { class: "lg-caret", "aria-hidden": "true" });
+  const btn = el("button", { type: "button", class: "lg-toggle", "aria-controls": "glegend" }, el("span", { class: "sw-point" }, "◈"), "Legend", caret);
+  const x = el("button", { type: "button", class: "lg-x", title: "Close the legend", "aria-label": "Close the legend" }, "×");
+  const pop = el("div", { class: "lg-pop", id: "glegend", role: "region", "aria-label": "Legend" }, legend(points), x);
+  const set = (open) => {
+    legendOpen = open;
+    pop.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    caret.textContent = open ? "▴" : "▾";
+    try { localStorage.setItem("alog.legend", open ? "open" : "closed"); } catch { /* storage off */ }
+  };
+  set(legendOpen);
+  btn.addEventListener("click", () => set(!legendOpen));
+  x.addEventListener("click", () => { set(false); btn.focus(); });
+  pop.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { set(false); btn.focus(); } });
+  return el("div", { class: "lg-wrap" }, btn, pop);
+}
+
 async function graphRefresh() {
   if (!g.space || !g.graph) { await showSpaces(true); return; }
   if (!(await loadGraph())) return;
@@ -138,6 +161,22 @@ async function reload(hash) {
 
 function backLink() {
   return el("a", { class: "gback", href: "/memory" }, "← All memory");
+}
+
+// graphCrumb leads back through the Memory browser: Memory › where › folder.
+// "Where" is the folder last browsed when the graph was made there too.
+function graphCrumb() {
+  const f = folderGroups(lastSpaces.spaces).find((x) => x.spaces.some((s) => s.ref === g.space));
+  const gr = f && f.graphs.find((x) => x.space.ref === g.space && x.id === g.graph);
+  const surf = (gr && gr.surfaces) || (f && f.surfaces) || [];
+  let from = "";
+  try { from = sessionStorage.getItem("alog.memfrom") || ""; } catch { /* storage off */ }
+  const src = SOURCES.find((x) => x.id === from && surf.includes(x.id)) || SOURCES.find((x) => surf.includes(x.id));
+  const sep = () => el("span", { class: "sep", "aria-hidden": "true" }, "›");
+  return el("nav", { class: "gcrumb", "aria-label": "Back to" },
+    el("a", { href: "/memory" }, "Memory"),
+    src && [sep(), el("a", { href: `/memory?in=${src.id}` }, src.name)],
+    src && f && [sep(), el("a", { href: `/memory?in=${src.id}&s=${enc(f.ref)}` }, f.name)]);
 }
 
 // ---------- the Memory browser: where you worked → spaces → graphs ----------
@@ -200,6 +239,30 @@ function ago(t) {
   return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+// folderGroups joins the spaces of one folder: a repo's code history (kept
+// in the repo) and its decision space (kept in alog's home) show as one
+// folder holding both spaces' graphs. Each graph keeps its own space.
+function folderGroups(spaces) {
+  const out = [], byFolder = new Map();
+  for (const s of spaces) {
+    const graphs = s.graphs.map((gr) => ({ ...gr, space: s }));
+    const f = s.folder && byFolder.get(s.folder);
+    if (f) {
+      f.spaces.push(s);
+      f.graphs.push(...graphs);
+      f.surfaces = [...new Set([...f.surfaces, ...(s.surfaces || [])])];
+      if (s.kind !== "repo") { f.ref = s.ref; f.main = s; }
+      f.repo = f.repo || s.kind === "repo";
+      continue;
+    }
+    const g = { ref: s.ref, name: s.name, folder: s.folder, spaces: [s], graphs, surfaces: [...(s.surfaces || [])],
+      main: s.kind === "repo" ? null : s, repo: s.kind === "repo" };
+    out.push(g);
+    if (s.folder) byFolder.set(s.folder, g);
+  }
+  return out;
+}
+
 async function showSpaces(quiet) {
   let data;
   try { data = await api("/api/spaces"); }
@@ -210,8 +273,10 @@ async function showSpaces(quiet) {
   lastSpaces = data; lastSpacesSeen = seen;
   const q = new URLSearchParams(location.search);
   const src = SOURCES.find((x) => x.id === q.get("in"));
-  const sp = src && data.spaces.find((x) => x.ref === q.get("s"));
+  const folders = folderGroups(data.spaces);
+  const sp = src && folders.find((f) => f.spaces.some((x) => x.ref === q.get("s")));
   const inSrc = (x) => (x.surfaces || []).includes(src.id);
+  if (src) { try { sessionStorage.setItem("alog.memfrom", src.id); } catch { /* storage off */ } }
   const crumb = (label, href) => href ? el("a", { href }, label) : el("b", {}, label);
   const sep = () => el("span", { class: "sep" }, "›");
 
@@ -220,23 +285,25 @@ async function showSpaces(quiet) {
     crumbs = [crumb("Memory")];
     add = button("+ new space", () => newSpaceForm());
     items = SOURCES.map((x) => {
-      const spaces = data.spaces.filter((s) => (s.surfaces || []).includes(x.id));
+      const spaces = folders.filter((s) => (s.surfaces || []).includes(x.id));
       const graphs = spaces.reduce((n, s) => n + s.graphs.filter((gr) => (gr.surfaces || []).includes(x.id)).length, 0);
       return { href: `/memory?in=${x.id}`, icon: folderIcon(x), name: x.name, meta: `${plural(spaces.length, "space", "spaces")} · ${plural(graphs, "graph", "graphs")}`, dim: !spaces.length };
     });
   } else if (!sp) {
     crumbs = [crumb("Memory", "/memory"), sep(), crumb(src.name)];
     add = button("+ new space", () => newSpaceForm());
-    items = data.spaces.filter(inSrc).map((s) => {
+    items = folders.filter(inSrc).map((s) => {
       const n = s.graphs.filter(inSrc).length;
       return { href: `/memory?in=${src.id}&s=${enc(s.ref)}`, icon: folderIcon(null), name: s.name,
-        meta: s.kind === "repo" ? "code history · this repo" : plural(n, "graph", "graphs"), title: s.folder || "", menu: spaceMenu(s) };
+        meta: plural(n, "graph", "graphs") + (s.repo ? " · this repo" : ""), menu: s.main && spaceMenu(s.main) };
     });
   } else {
     crumbs = [crumb("Memory", "/memory"), sep(), crumb(src.name, `/memory?in=${src.id}`), sep(), crumb(sp.name)];
     add = button("+ new graph", () => newGraphForm(sp.ref));
-    items = sp.graphs.filter(inSrc).map((gr) => ({ href: graphPath(sp.ref, gr.id), icon: svgIcon(SVG_GRAPH, "mb-gicon"), name: gr.name,
-      meta: `${plural(gr.nodes, "node", "nodes")} · ${ago(gr.updated)}`, title: gr.branch ? `follows git branch ${gr.branch}` : "", menu: graphMenu(sp, gr) }));
+    items = sp.graphs.filter(inSrc).map((gr) => ({ href: graphPath(gr.space.ref, gr.id), icon: svgIcon(SVG_GRAPH, "mb-gicon"),
+      name: gr.space.kind === "repo" ? `Code history${gr.space.graphs.length > 1 ? ": " + gr.name : ""}` : gr.name,
+      meta: `${plural(gr.nodes, gr.space.kind === "repo" ? "turn" : "node", gr.space.kind === "repo" ? "turns" : "nodes")} · ${ago(gr.updated)}`,
+      title: gr.branch ? `follows git branch ${gr.branch}` : "", menu: graphMenu(gr.space, gr) }));
   }
 
   const views = el("nav", { class: "tabs mb-views", "aria-label": "Show as" }, ["icons", "list"].map((v) => {
@@ -261,10 +328,12 @@ async function showSpaces(quiet) {
 }
 
 // rowMenu is a ⋯ button with a small menu. items: [{label, danger, run}].
-function rowMenu(name, items, cls = "") {
-  const buttons = items.map((it) => el("button", { type: "button", class: it.danger ? "danger" : "", role: "menuitem" }, it.label));
+function rowMenu(name, items, cls = "", label = "⋯") {
+  items = items.filter(Boolean);
+  const buttons = items.map((it) => el("button", { type: "button", class: it.danger ? "danger" : "", role: "menuitem" },
+    it.label, it.hint && el("span", { class: "hint" }, it.hint)));
   const pop = el("div", { class: "gpop", role: "menu", hidden: "" }, ...buttons);
-  const open = el("button", { type: "button", class: "gmenu", title: `More for ${name}`, "aria-label": `More for ${name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, "⋯");
+  const open = el("button", { type: "button", class: "gmenu", title: `More for ${name}`, "aria-label": `More for ${name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, label);
   const close = () => { pop.hidden = true; open.setAttribute("aria-expanded", "false"); document.removeEventListener("click", outside, true); document.removeEventListener("keydown", esc); };
   const outside = (ev) => { if (!pop.contains(ev.target) && ev.target !== open) close(); };
   const esc = (ev) => { if (ev.key === "Escape") { close(); open.focus(); } };
@@ -283,8 +352,24 @@ function rowMenu(name, items, cls = "") {
 }
 
 // graphMenu is the ⋯ menu at the end of a graph's row in the list.
+// renameGraph asks for a graph's new name. t: {space, graph, name, back, done}.
+function renameGraph(t) {
+  g.busy = true;
+  detail.replaceChildren(form(`Rename “${t.name}”`, "Chats and links keep working: only the name changes.", [
+    { name: "name", label: "Name", value: t.name, required: true },
+  ], "Rename", async (v) => {
+    await post(`/api/graph/${enc(t.space)}/${enc(t.graph)}/rename`, { name: v.name });
+    g.busy = false;
+    await t.done(v.name);
+  }, () => { g.busy = false; t.back(); }));
+}
+
 function graphMenu(sp, gr) {
-  return rowMenu(gr.name, [{ label: "Delete graph", danger: true,
+  return rowMenu(gr.name, [
+    sp.kind !== "repo" && { label: "Rename graph", run: () => renameGraph({ space: sp.ref, graph: gr.id, name: gr.name,
+      back: () => spacesWelcome(lastSpaces),
+      done: async (name) => { lastSpacesSeen = ""; await showSpaces(); showFlash({ ok: `Renamed the graph to “${name}”.` }); } }) },
+    { label: "Delete graph", danger: true,
     run: () => forgetGraph({ space: sp.ref, graph: gr.id, name: gr.name, nodes: gr.nodes, back: () => spacesWelcome(lastSpaces) }) }]);
 }
 
@@ -396,13 +481,18 @@ function renderTree() {
     }
   };
   const view = d.nodes.length ? gview : "list";
+  const gHead = d.nodes.find((n) => n.id === d.graph.head);
+  const repo = d.space.kind === "repo"; // named as in the Memory browser
   const head = el("div", { class: "ghead" },
-    el("div", { class: "ghead-text" }, backLink(),
-      el("div", { class: "gname" }, el("a", { href: graphPath(g.space, g.graph) }, d.graph.name)),
-      el("div", { class: "muted small" }, `${d.space.name} · ${plural(d.nodes.length, "node", "nodes")}`),
-      d.nodes.length > 0 && legend(hasPoints()),
+    el("div", { class: "ghead-text" }, graphCrumb(),
+      el("div", { class: "gtitle" },
+        el("div", { class: "gname" }, el("a", { href: graphPath(g.space, g.graph) }, repo ? "Code history" : d.graph.name)),
+        el("span", { class: "muted small gsub" }, repo ? plural(d.nodes.length, "turn", "turns") : plural(d.nodes.length, "node", "nodes"), gHead && ` · head: ${gHead.title}`)),
       reviewBanner(d)),
-    d.nodes.length > 0 && viewSwitch());
+    el("div", { class: "gtools" },
+      d.nodes.length > 0 && legendToggle(hasPoints()),
+      ...graphActions(d, gHead),
+      d.nodes.length > 0 && viewSwitch()));
   setGraphView(view);
   if (view === "list") {
     const tree = el("div", { class: "gtree" });
@@ -493,11 +583,6 @@ function showGraph() {
       el("span", { class: "meta" }, `${d.space.name} · ${plural(d.nodes.length, "node", "nodes")}${d.graph.branch ? " · follows " + d.graph.branch : ""}`)),
     el("div", { class: "hash" }, d.graph.id),
     flashView(),
-    el("div", { class: "gactions" },
-      (!head || head.kind !== "code") && button(head ? "New chat from the head" : "Start a chat", () => openChat(graphAPI("open")), "primary"),
-      !isPoint(head) && button("Record a decision", () => addForm("decision")),
-      !isPoint(head) && button("Pin a note", () => addForm("note")),
-      button("Forget graph…", () => forgetGraph(), "danger")),
   ];
   parts.push(el("h2", {}, "Head"));
   parts.push(head
@@ -538,18 +623,6 @@ async function showNode(id, quiet) {
     st === "inactive" && el("div", { class: "banner" },
       "Not on the active path. Only chats on a live branch through it can read it. Continue here (a new chat), Make active, or Explore from here (a new branch, leaving the head where it is)."),
     flashView(),
-    el("div", { class: "gactions" },
-      (n.kind !== "code" || st === "head") && button("Continue here", () => openChat(nodeAPI(n.id, "continue")), "primary"),
-      n.kind === "code" && st !== "head" && button("Continue here…", () => restoreStep(n, data.restore, true), "primary"),
-      button("Explore from here", () => openChat(nodeAPI(n.id, "explore"))),
-      n.kind !== "code" && st !== "head" && button("Make active", async () => {
-        const r = await post(nodeAPI(n.id, "activate"));
-        g.flash = { ok: `“${n.title}” is the head now.${r.prev_head ? " Nodes after it are inactive, and chats there can't save any more." : ""}` };
-        await reload();
-      }),
-      n.kind === "code" && st !== "head" && button("Make active…", () => restoreStep(n, data.restore, false)),
-      !isPoint(n) && !isAside(n) && button("Edit", () => editForm(n)),
-      button("Forget", () => forgetStep1(n, data.subtree), "danger")),
   ];
   if (n.summary) { parts.push(el("h2", {}, "Summary")); parts.push(el("div", { class: "summary" }, markdown(n.summary))); }
   if (n.decision) {
@@ -580,6 +653,97 @@ async function showNode(id, quiet) {
     el("div", { class: "prompt-box remembers" }, markdown(p.markdown))));
   detail.replaceChildren(...parts.filter(Boolean));
   if (!quiet) detail.scrollTop = 0;
+  if (g.after) { const run = g.after; g.after = null; await safely(run); }
+}
+
+// ---------- actions: the graph's in the header, a node's on its card ----------
+
+// graphActions are the header's: a new chat from the head, and a ⋯ menu.
+function graphActions(d, head) {
+  return [
+    (!head || head.kind !== "code") && button(head ? "New chat from the head" : "Start a chat", () => withPanel(() => openChat(graphAPI("open"))), "primary"),
+    rowMenu(d.graph.name, [
+      !isPoint(head) && { label: "Record a decision", run: () => withPanel(() => addForm("decision")) },
+      !isPoint(head) && { label: "Pin a note", run: () => withPanel(() => addForm("note")) },
+      d.space.kind !== "repo" && { label: "Rename graph", run: () => withPanel(() => renameGraph({ space: g.space, graph: g.graph, name: d.graph.name,
+        back: () => (g.node ? showNode(g.node) : showGraph()),
+        done: async (name) => { g.flash = { ok: `Renamed the graph to “${name}”.` }; await reload(); } })) },
+      { label: "Forget graph", danger: true, run: () => withPanel(() => forgetGraph()) },
+    ], "inline gtools-more"),
+  ];
+}
+
+// nodeActions are what can be done from a node. The card's bar shows the
+// main ones (short labels) and its ⋯ the rest (more); a card's own ⋯ menu
+// shows them all with a line each.
+function nodeActions(n) {
+  const st = statusOf(n.id), code = n.kind === "code";
+  const full = () => api(nodeAPI(n.id));
+  return [
+    { label: code && st !== "head" ? "Continue here…" : "Continue here", hint: "A new chat from this point", primary: true,
+      run: async () => code && st !== "head" ? restoreStep(n, (await full()).restore, true) : openChat(nodeAPI(n.id, "continue")) },
+    { label: "Explore from here", short: "Explore", hint: "A new branch, the head stays where it is",
+      run: () => openChat(nodeAPI(n.id, "explore")) },
+    st !== "head" && { label: code ? "Make active…" : "Make active", hint: "Move the head here",
+      run: async () => {
+        if (code) return restoreStep(n, (await full()).restore, false);
+        const r = await post(nodeAPI(n.id, "activate"));
+        g.flash = { ok: `“${n.title}” is the head now.${r.prev_head ? " Nodes after it are inactive, and chats there can't save any more." : ""}` };
+        await reload();
+      } },
+    !isPoint(n) && !isAside(n) && { label: "Edit", more: true, run: () => editForm(n) },
+    { label: "Copy as Markdown", copy: true, run: () => copyText(nodeMarkdown(n)) },
+    { label: "Forget", danger: true, more: true, run: async () => forgetStep1(n, (await full()).subtree) },
+  ].filter(Boolean);
+}
+
+// actOn runs a node's action with its details open: forms and results show
+// there. Another card is selected first, and the action runs once it shows.
+function actOn(n, run) {
+  if (g.node === n.id) return withPanel(run);
+  g.after = run;
+  openPanel();
+  go(graphPath(g.space, g.graph, n.id));
+}
+
+// Esc unselects the card, unless a menu, the legend or a form has it.
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape" || !g.node || g.busy || !document.body.matches(".gv-split, .gv-full")) return;
+  if (document.querySelector(".gpop:not([hidden]), .lg-pop:not([hidden])")) return;
+  if (ev.target.closest && ev.target.closest("input, textarea, select, .detail")) return;
+  go(graphPath(g.space, g.graph));
+});
+
+function openPanel() {
+  document.body.classList.remove("gv-closed");
+  detailClose.textContent = "✕";
+  detailClose.title = "Hide the details";
+}
+
+function withPanel(run) { openPanel(); return safely(run); }
+
+async function safely(run) {
+  try { await run(); } catch (err) { showFlash({ error: err.message }); }
+}
+
+// cardBar sits above the selected card: its main actions, copy, and ⋯.
+function cardBar(n) {
+  const acts = nodeActions(n);
+  const copy = el("button", { type: "button", class: "btn small icon", title: "Copy as Markdown", "aria-label": "Copy as Markdown" }, "⧉");
+  copy.addEventListener("click", async () => {
+    await copyText(nodeMarkdown(n));
+    copy.textContent = "✓";
+    setTimeout(() => { copy.textContent = "⧉"; }, 1200);
+  });
+  return el("div", { class: "cardbar", role: "toolbar", "aria-label": `Actions for ${n.title}`, "data-for": n.id },
+    acts.filter((a) => !a.more && !a.copy).map((a) => button(a.short || a.label, () => actOn(n, a.run), "small" + (a.primary ? " primary" : ""))),
+    copy,
+    rowMenu(n.title, acts.filter((a) => a.more).map((a) => ({ ...a, run: () => actOn(n, a.run) })), "inline"));
+}
+
+// cardMenu is the ⋯ on every card: all of the node's actions.
+function cardMenu(n) {
+  return rowMenu(n.title, nodeActions(n).map((a) => ({ ...a, run: a.copy ? () => safely(a.run) : () => actOn(n, a.run) })), "gn-more");
 }
 
 function nodeMarkdown(n) {
@@ -840,24 +1004,24 @@ function forgetGraph(t) {
   g.busy = true;
   const name = t.name;
   const input = el("input", { type: "text", autocomplete: "off", placeholder: name, "aria-label": "Type the graph's name to confirm" });
-  const go = el("button", { type: "submit", class: "btn danger", disabled: "" }, "Forget the whole graph");
-  input.addEventListener("input", () => { go.disabled = input.value !== name; });
+  const confirm = el("button", { type: "submit", class: "btn danger", disabled: "" }, "Forget the whole graph");
+  input.addEventListener("input", () => { confirm.disabled = input.value !== name; });
   const err = el("div", { class: "error", hidden: "" });
   const f = el("form", { class: "gform danger-box" },
     el("h1", {}, `Forget the graph “${name}”?`),
     el("p", {}, `This deletes ${t.nodes === 0 ? "the empty graph" : t.nodes === 1 ? "its only node" : `all ${t.nodes} nodes`}, and every chat key. Nothing can come back. Type the graph's name to confirm.`),
     input, err,
-    el("div", { class: "gactions" }, go, button("Cancel", () => { g.busy = false; t.back(); })));
+    el("div", { class: "gactions" }, confirm, button("Cancel", () => { g.busy = false; t.back(); })));
   f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (go.disabled) return;
-    go.disabled = true;
+    if (confirm.disabled) return;
+    confirm.disabled = true;
     try {
       await post(`/api/graph/${enc(t.space)}/${enc(t.graph)}/forget`, { name: input.value });
       g.busy = false;
       if (location.pathname === "/memory") { g.flash = null; await showSpaces(); showFlash({ ok: `Forgot the graph “${name}”.` }); }
       else { g.flash = { ok: `Forgot the graph “${name}”.` }; g.keepFlash = true; go("/memory"); }
-    } catch (e) { err.hidden = false; err.textContent = e.message; go.disabled = false; }
+    } catch (e) { err.hidden = false; err.textContent = e.message; confirm.disabled = false; }
   });
   detail.replaceChildren(f);
   input.focus();

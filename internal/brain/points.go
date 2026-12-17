@@ -281,16 +281,27 @@ func (s *Space) SavePoint(gid, key string, delta PointDelta) (PointResult, error
 	}
 
 	tip := c.Tip
+	// cur is the point whose decisions carry on: the tip, or, when plain
+	// checkpoints (ideas, as older alog builds and auto mode save) follow
+	// it, the nearest point above them. The new point still goes after the
+	// tip.
 	var cur *Node
 	if tip != "" {
-		n, err := s.loadNode(gid, tip)
+		if _, err := s.loadNode(gid, tip); err != nil {
+			return PointResult{}, err
+		}
+		path, err := s.Path(gid, tip)
 		if err != nil {
 			return PointResult{}, err
 		}
-		if n.Kind == Point {
-			cur = &n
+		for i := len(path) - 1; i >= 0; i-- {
+			if path[i].Kind == Point {
+				cur = &path[i]
+				break
+			}
 		}
 	}
+
 	current := ""
 	if cur != nil {
 		current = cur.ID
@@ -341,7 +352,7 @@ func (s *Space) SavePoint(gid, key string, delta PointDelta) (PointResult, error
 		return PointResult{}, err
 	}
 	base := strings.TrimSpace(delta.Base)
-	if base != current && !(cur == nil && base == tip) {
+	if base != current && base != tip {
 		// A retry of a save that already happened changes nothing against
 		// the new point: say so instead of refusing it.
 		if changes.Empty() && cur != nil {
@@ -387,14 +398,14 @@ func (s *Space) SavePoint(gid, key string, delta PointDelta) (PointResult, error
 		}
 		if origin == cur.ID {
 			placement = PlaceChild
-			n.Parent = cur.ID
+			n.Parent = tip // after any plain checkpoints that follow the point
 		} else {
 			placement = PlaceReplace
 			n.Parent, n.Supersedes = origin, cur.ID
 		}
 	default:
 		placement = PlaceChild
-		n.Parent = cur.ID
+		n.Parent = tip // after any plain checkpoints that follow the point
 	}
 	if err := clean(&n); err != nil {
 		return PointResult{}, invalid("%v", err)

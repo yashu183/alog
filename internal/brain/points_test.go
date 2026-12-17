@@ -649,3 +649,30 @@ func TestTheDemoHasTwoBranches(t *testing.T) {
 		t.Fatalf("%d branches: %+v", len(info.Branches), info.Branches)
 	}
 }
+
+// Plain checkpoints (ideas) after a point don't break the line of decisions:
+// the next point carries the point's decisions and follows the last idea.
+func TestAPointAfterPlainCheckpointsCarriesDecisions(t *testing.T) {
+	s, g, key := pointGraph(t)
+	p := cp1(t, s, g.ID, key)
+	idea, err := s.AddAs(g.ID, key, Node{Kind: Idea, Title: "A plain checkpoint", Summary: "saved by an older alog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := save(t, s, g.ID, key, PointDelta{Base: idea.ID, Title: "Price", Add: []PointDecision{dec("Price", "$15/month")}})
+	if r.Placement != PlaceChild || r.Node.Parent != idea.ID {
+		t.Fatalf("placed %s under %s, want a child of the idea %s", r.Placement, r.Node.Parent, idea.ID)
+	}
+	if got := choicesOf(r.Node); got != "Audience=solo designers and consultants, Free plan=2 clients, Price=$15/month" {
+		t.Fatalf("decisions: %s (carried from %s)", got, p.ID)
+	}
+	// The current point's id is still accepted as the base.
+	idea2, err := s.AddAs(g.ID, key, Node{Kind: Idea, Title: "Another", Summary: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = save(t, s, g.ID, key, PointDelta{Base: r.Node.ID, Title: "Stack", Add: []PointDecision{dec("Stack", "Go")}})
+	if r.Node.Parent != idea2.ID || len(r.Node.Decisions) != 4 {
+		t.Fatalf("second: parent %s, %d decisions", r.Node.Parent, len(r.Node.Decisions))
+	}
+}

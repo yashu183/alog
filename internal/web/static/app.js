@@ -494,8 +494,6 @@ function welcome() {
 async function loadLog() {
   const data = await api(withP("/api/log"));
   tlpLoaded = tlp;
-  $("project").textContent = data.name;
-  $("project").title = data.project;
   document.title = `alog · ${data.name}`;
   items = data.items || [];
   headSeen = items.length ? items[0].hash + ":" + items.length : "";
@@ -669,7 +667,9 @@ async function showProjects() {
   catch (err) { timeline.replaceChildren(el("div", { class: "error" }, err.message)); return; }
   document.title = "alog · timeline";
   const q = new URLSearchParams(location.search);
-  const src = SOURCES.find((x) => x.id === q.get("in"));
+  // Desktop chats have no hooks, so no turns: the Timeline leaves them out.
+  const sources = SOURCES.filter((x) => x.id !== "desktop-chat");
+  const src = sources.find((x) => x.id === q.get("in"));
   const of = (x) => data.projects.filter((p) => (p.surfaces || []).includes(x.id));
   const crumb = (label, href) => href ? el("a", { href }, label) : el("b", {}, label);
   let crumbs, tiles;
@@ -687,11 +687,10 @@ async function showProjects() {
       meta: `${plural(x.turns, "turn", "turns")} · ${ago(x.last)}` }))];
   } else if (!src) {
     crumbs = [crumb("Timeline")];
-    tiles = SOURCES.map((x) => {
+    tiles = sources.map((x) => {
       const ps = of(x);
-      const chat = x.id === "desktop-chat";
-      return { href: `/timeline?in=${x.id}`, icon: folderIcon(x), name: x.name, dim: chat || !ps.length,
-        meta: chat ? "no turn timeline" : `${plural(ps.length, "project", "projects")} · ${plural(ps.reduce((n, p) => n + p.sessions, 0), "session", "sessions")}` };
+      return { href: `/timeline?in=${x.id}`, icon: folderIcon(x), name: x.name, dim: !ps.length,
+        meta: `${plural(ps.length, "project", "projects")} · ${plural(ps.reduce((n, p) => n + p.sessions, 0), "session", "sessions")}` };
     });
   } else {
     crumbs = [crumb("Timeline", "/timeline"), el("span", { class: "sep" }, "›"), crumb(src.name)];
@@ -711,15 +710,14 @@ async function showProjects() {
   const body = tiles.length
     ? el("div", { class: mbView === "list" ? "mb-list" : "mb-grid" }, tiles.map((it) => el("div", { class: "mb-item" + (it.dim ? " dim" : "") },
         el(it.href ? "a" : "div", { class: "mb-link", href: it.href, title: it.title || null }, it.icon, el("span", { class: "mb-name" }, it.name), el("span", { class: "mb-meta" }, it.meta)))))
-    : src.id === "desktop-chat"
-      ? el("div", { class: "empty" }, "Desktop chats don't record turns: they save checkpoints. ", el("a", { href: "/memory?in=desktop-chat" }, "See Desktop Chat in Memory"), ".")
-      : el("div", { class: "empty" }, `No timeline from ${src.name} yet.`);
+    : el("div", { class: "empty" }, `No timeline from ${src.name} yet.`);
   timeline.replaceChildren(el("div", { class: "mb" }, el("div", { class: "mb-top" }, el("div", { class: "mb-crumb" }, ...crumbs), el("span", { class: "spacer" }), views), body));
   selected = "";
   detail.replaceChildren(el("div", { class: "welcome" },
     el("h1", {}, "Your agents' history"),
     el("p", {}, "Every project where alog records turns: pick one to see its sessions and turns, with the prompt, decisions and diff of each."),
-    el("p", {}, "Desktop chats keep checkpoints in Memory, not a turn timeline.")));
+    el("p", {}, "Desktop chats aren't here: they have no turns to record, only the checkpoints they save, which are in ",
+      el("a", { href: "/memory?in=desktop-chat" }, "Memory"), ".")));
 }
 
 // A name cut short with an ellipsis shows in full on hover; one that fits

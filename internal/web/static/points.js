@@ -203,7 +203,9 @@ const VIA = { alternative: "an alternative the user asked for", new: "explore", 
 function pointBranches(d) {
   const bs = (d.branches && d.branches.branches) || [];
   if (!bs.length) return null;
-  return [el("h2", {}, "Branches", el("span", { class: "hint" }, "  each is one direction. Chats save only to their own.")),
+  // The heading counts them and names each, with its state unless it's the selected one.
+  const names = bs.map((b) => b.status === "selected" ? b.name : `${b.name} (${b.status})`).join(", ");
+  return [el("h2", {}, "Branches", el("span", { class: "hint" }, `  ${bs.length}: ${names}`)),
     el("ul", { class: "pt-branches" }, bs.map((b) => {
       const tip = nodeById(b.tip);
       const via = b.history && b.history.length ? b.history[0].via : "";

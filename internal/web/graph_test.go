@@ -180,6 +180,17 @@ func TestGraphContinueEditForget(t *testing.T) {
 		t.Fatal("the chat at a forgotten node kept its key")
 	}
 
+	// Rename the graph: a blank name or another graph's name is refused.
+	if code, _ := send(t, h, host, "/api/graph/ideas/"+g.ID+"/rename", map[string]any{"name": "  "}, ok); code != http.StatusBadRequest {
+		t.Fatalf("rename to blank: %d", code)
+	}
+	if code, body := send(t, h, host, "/api/graph/ideas/"+g.ID+"/rename", map[string]any{"name": "Pricing v2"}, ok); code != 200 || body["graph"].(map[string]any)["name"] != "Pricing v2" {
+		t.Fatalf("rename: %d %v", code, body)
+	}
+	if code, _ := send(t, h, host, "/api/graph/ideas/"+g.ID+"/rename", map[string]any{"name": "pricing"}, ok); code != 200 {
+		t.Fatalf("rename back: %d", code)
+	}
+
 	// Forget the graph: only with its name typed.
 	if code, _ := send(t, h, host, "/api/graph/ideas/"+g.ID+"/forget", map[string]any{"name": "Pricing"}, ok); code != http.StatusBadRequest {
 		t.Fatalf("forget graph with the wrong name: %d", code)

@@ -36,6 +36,7 @@ func (s *Server) graphRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/graph/{space}/{graph}/add", s.apiAdd)
 	mux.HandleFunc("POST /api/graph/{space}/{graph}/open", s.apiOpenHead)
 	mux.HandleFunc("POST /api/graph/{space}/{graph}/forget", s.apiForgetGraph)
+	mux.HandleFunc("POST /api/graph/{space}/{graph}/rename", s.apiRenameGraph)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/activate", s.apiActivate)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/continue", s.apiContinue)
 	mux.HandleFunc("POST /api/node/{space}/{graph}/{node}/explore", s.apiExplore)
@@ -190,7 +191,9 @@ func (s *Server) apiSpaces(w http.ResponseWriter, r *http.Request) {
 	out := []spaceInfo{}
 	if s.Eng != nil {
 		if sp, err := s.space(repoRef, false); err == nil {
-			out = append(out, describe(repoRef, sp, ""))
+			// Its folder lets the page show it with that folder's
+			// decision space, as one folder.
+			out = append(out, describe(repoRef, sp, s.Eng.Store.Root))
 		}
 	}
 	if s.Home != "" {
@@ -739,6 +742,27 @@ func (s *Server) apiForgetGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, map[string]any{"forgotten": g.ID})
+}
+
+// apiRenameGraph changes a graph's name. Chat keys and links use its id, so
+// they keep working.
+func (s *Server) apiRenameGraph(w http.ResponseWriter, r *http.Request) {
+	var a struct{ Name string }
+	if err := readBody(r, &a); err != nil {
+		fail(w, err, http.StatusBadRequest)
+		return
+	}
+	sp, g, err := s.graph(r)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	ng, err := sp.Rename(g.ID, a.Name)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	reply(w, map[string]any{"graph": ng})
 }
 
 // failErr picks the status for a brain error.

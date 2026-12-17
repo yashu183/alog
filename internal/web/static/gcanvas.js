@@ -33,22 +33,37 @@ const saveEdges = () => store(edgesKey(gc.dir), gc.edges);
 
 // layoutTree places every node: depth along the main axis, leaves in order
 // across it, each parent centred on its children. dir is "LR" or "TB".
+// A copy sits one level past the last point it merges, not beside the
+// point it copies, so it reads as coming after them; its subtree follows.
 function layoutTree(nodes, dir) {
   const kids = {};
   for (const n of nodes) (kids[n.parent || ""] = kids[n.parent || ""] || []).push(n);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const level = {};
+  const depthOf = (n, seen = new Set()) => {
+    if (level[n.id] !== undefined) return level[n.id];
+    if (seen.has(n.id)) return 0; // a loop: never expected, never fatal
+    seen.add(n.id);
+    let d = 0;
+    const p = byId.get(n.parent);
+    if (p) d = depthOf(p, seen) + 1;
+    const m = n.supersedes && byId.get(n.supersedes);
+    if (m) d = Math.max(d, depthOf(m, seen) + 1);
+    return (level[n.id] = d);
+  };
   const pos = {};
   let slot = 0;
-  const place = (n, depth) => {
+  const place = (n) => {
     const ks = kids[n.id] || [];
     let s;
     if (!ks.length) s = slot++;
-    else { const ss = ks.map((k) => place(k, depth + 1)); s = (ss[0] + ss[ss.length - 1]) / 2; }
+    else { const ss = ks.map((k) => place(k)); s = (ss[0] + ss[ss.length - 1]) / 2; }
+    const depth = depthOf(n);
     pos[n.id] = dir === "LR" ? { x: depth * (CARD_W + 80), y: s * (CARD_H + 40) } : { x: s * (CARD_W + 40), y: depth * (CARD_H + 70) };
     return s;
   };
   // Roots, and nodes whose parent is missing, each start a tree.
-  const ids = new Set(nodes.map((n) => n.id));
-  for (const n of nodes) if (!n.parent || !ids.has(n.parent)) place(n, 0);
+  for (const n of nodes) if (!n.parent || !byId.has(n.parent)) place(n);
   return pos;
 }
 
@@ -72,6 +87,9 @@ function renderCanvas(box, dir) {
   const world = el("div", { class: "gworld" }, svg);
   const cards = {};
   for (const n of d.nodes) world.append(cards[n.id] = card(n));
+  const selNode = g.node && d.nodes.find((n) => n.id === g.node);
+  const bar = selNode && cardBar(selNode);
+  if (bar) world.append(bar);
   // The line handles sit above the cards, so an end handle on a card's side
   // can be grabbed.
   const handles = document.createElementNS(SVGNS, "svg");
@@ -101,6 +119,10 @@ function renderCanvas(box, dir) {
     for (const n of d.nodes) {
       cards[n.id].style.left = gc.pos[n.id].x + "px";
       cards[n.id].style.top = gc.pos[n.id].y + "px";
+    }
+    if (bar && gc.pos[selNode.id]) { // the bar rides just above its card
+      bar.style.left = gc.pos[selNode.id].x + "px";
+      bar.style.top = gc.pos[selNode.id].y - 44 + "px";
     }
     const specs = [
       ...d.nodes.filter((n) => n.parent && gc.pos[n.parent]).map((n) => {
@@ -186,7 +208,7 @@ function renderCanvas(box, dir) {
   // Pointer: drag a card to move it, drag the background to pan. A press that
   // doesn't move opens the card's node.
   canvas.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0 || ev.target.closest(".gzoom, .detail, .gdclose")) return;
+    if (ev.button !== 0 || ev.target.closest(".gzoom, .detail, .gdclose, .cardbar, .gmenu-wrap")) return;
     const h = ev.target.closest(".gh");
     if (h) {
       const k = h.closest(".gh-set").dataset.key, e = gc.edges[k] || {};
@@ -227,6 +249,8 @@ function renderCanvas(box, dir) {
     gc.drag = null;
     canvas.classList.remove("panning", "bending");
     if (dr && dr.edge) { if (dr.moved) saveEdges(); return; }
+    // A click on the empty canvas (not a pan) unselects the card.
+    if (dr && !dr.id && !dr.moved && g.node && !g.busy) { go(graphPath(g.space, g.graph)); return; }
     if (!dr || !dr.id) return;
     cards[dr.id].classList.remove("dragging");
     if (dr.moved) { gc.moved[dr.id] = gc.pos[dr.id]; saveMoved(); }
@@ -253,14 +277,16 @@ function renderCanvas(box, dir) {
     place(); // again, now the cards have their real heights
     if (!gc.fitted) gc.fitted = fit();
     const sel = cards[g.node];
-    if (sel && !gc.drag) keepInView(canvas, sel);
+    if (sel && !gc.drag) keepInView(canvas, sel, bar);
   });
   return canvas;
 }
 
 // keepInView pans just enough to show the selected card.
-function keepInView(canvas, c) {
-  const r = canvas.getBoundingClientRect(), b = c.getBoundingClientRect();
+function keepInView(canvas, c, bar) {
+  const r = canvas.getBoundingClientRect(), cb = c.getBoundingClientRect();
+  const bb = bar ? bar.getBoundingClientRect() : cb; // the card's bar counts as part of it
+  const b = { left: Math.min(cb.left, bb.left), right: Math.max(cb.right, bb.right), top: Math.min(cb.top, bb.top), bottom: cb.bottom };
   if (!r.width) return;
   const panel = canvas.querySelector(".detail");
   const right = panel && !document.body.classList.contains("gv-closed") ? panel.getBoundingClientRect().left : r.right;
@@ -286,7 +312,8 @@ function card(n) {
   el("span", { class: "sub" },
     by ? el("span", { class: "badge by-" + by[2] }, by[0]) : el("span", {}, isPoint(n) ? pointCount(n) : kindName(n.kind)),
     revisedIn(n) && el("span", { class: "badge inf" }, "replaced"),
-    el("span", { class: "time" }, timeFmt.format(new Date(n.created)))));
+    el("span", { class: "time" }, timeFmt.format(new Date(n.created)))),
+  cardMenu(n));
 }
 
 // cardIcon is the one icon at the start of a card's title. Its colour

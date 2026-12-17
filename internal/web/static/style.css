@@ -29,7 +29,7 @@ a:hover { text-decoration: underline; }
 code, .mono { font-family: var(--mono); font-size: 12.5px; }
 
 .bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-.brand { font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+.brand { font-weight: 700; color: var(--accent); letter-spacing: -0.01em; }
 .brand:hover { text-decoration: none; }
 .project { color: var(--muted); font-family: var(--mono); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 22ch; }
 .search { flex: 1; }
@@ -328,10 +328,15 @@ body.gv-split .timeline, body.gv-full .timeline { display: flex; flex-direction:
 .ghandles .gh-mid.bent { fill: var(--accent); }
 .ghandles .gh:hover { stroke-width: 2.5; }
 .gcanvas.bending, .gcanvas.bending .gh { cursor: grabbing; }
-.gn { position: absolute; width: 232px; min-height: 64px; padding: 8px 10px 8px 12px; background: var(--panel); border: 1px solid var(--line);
+.gn { position: absolute; width: 232px; min-height: 64px; padding: 8px 10px 8px 12px; background: var(--panel); border: 1px solid var(--faint);
   border-radius: 10px; box-shadow: var(--shadow); color: var(--text); cursor: pointer;
   display: block; }
-.gn:hover { border-color: var(--faint); text-decoration: none; }
+/* Every card has the grey border. Hover lifts it with a blue border and a soft blue halo. */
+.gn { transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease; }
+.gn:hover { text-decoration: none; transform: translateY(-2px); border-color: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft), 0 10px 24px rgba(0, 0, 0, .4); }
+.gn.head:hover { box-shadow: 0 0 0 2px var(--ok), 0 0 0 6px var(--accent-soft), 0 10px 24px rgba(0, 0, 0, .4); }
+.gn.dragging, .gn.dragging:hover { transform: none; transition: none; }
 .gn.gn-dec { border-left: 3px solid var(--accent); padding-left: 10px; }
 /* One icon, inline at the start of the title, so wrapped lines use the full width. */
 .gn .kind { display: inline-block; min-width: 1em; margin-right: 5px; text-align: center; font-size: 12px; color: var(--muted); }
@@ -480,7 +485,7 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .mb-top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .mb-crumb { font-size: 15px; color: var(--muted); display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .mb-crumb b { color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mb-crumb a { color: var(--muted); } .mb-crumb a:hover { color: var(--accent); text-decoration: none; }
+.mb-crumb a { color: var(--muted); } .mb-crumb a:hover { text-decoration: none; }
 .mb-crumb .sep { color: var(--faint); }
 .mb-views a { cursor: pointer; }
 .mb-item { position: relative; }
@@ -532,3 +537,53 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .mb-chat .b2 { fill: var(--accent); }
 .mb-chat .tx { fill: none; stroke: var(--panel); stroke-width: 2.4; stroke-linecap: round; }
 .mb-list .mb-gicon svg.mb-chat { width: 26px; height: 22px; margin: 0; }
+
+/* ---------- the graph page's header: breadcrumb, Legend, actions ---------- */
+.ghead { align-items: flex-start; }
+.gcrumb { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.gcrumb a { color: var(--muted); }
+.gcrumb a:hover { text-decoration: none; }
+.gcrumb .sep { color: var(--faint); }
+.gtitle { margin-top: 2px; min-width: 0; }
+.gtitle .gname { margin-top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gtitle .gsub { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gtools { position: relative; flex: none; display: flex; align-items: center; gap: 8px; }
+.gtools .btn { white-space: nowrap; }
+.gtools > .gmenu-wrap > .gmenu { border-color: var(--line); background: var(--panel); box-shadow: var(--shadow); font-size: 14px; padding: 6px 10px; }
+.gtools > .gmenu-wrap { margin-left: 0; }
+.lg-toggle { font: 500 12px/1 var(--sans); color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 99px;
+  padding: 6px 10px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.lg-toggle:hover, .lg-toggle[aria-expanded="true"] { color: var(--text); border-color: var(--faint); }
+.lg-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lg-toggle .sw-point { color: var(--accent); }
+.lg-pop { position: absolute; z-index: 6; top: calc(100% + 8px); right: 0; width: max-content; max-width: min(760px, 90vw);
+  padding: 2px 40px 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.lg-pop .lg-x { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 6px; background: none;
+  color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.lg-pop .lg-x:hover { background: var(--bg); color: var(--text); }
+.lg-pop .lg-x:focus-visible { outline: 2px solid var(--accent); }
+
+/* A node's actions: a bar above the selected card, and ⋯ on every card. */
+.cardbar { position: absolute; z-index: 3; display: flex; gap: 4px; align-items: center; padding: 4px; white-space: nowrap; cursor: default;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, .22); }
+.cardbar .btn { box-shadow: none; }
+.cardbar .btn.icon { padding: 5px 8px; }
+.cardbar .gmenu-wrap { margin-left: 0; }
+.gn .sub { padding-right: 30px; }
+.gn .gmenu-wrap.gn-more { top: auto; bottom: 5px; right: 6px; }
+.gn .gn-more > .gmenu { font-size: 14px; padding: 0 5px; }
+/* The graph page's ⋯ buttons are always boxed; hover and open turn them accent. */
+.gn .gn-more > .gmenu, .cardbar .gmenu { border-color: var(--line); background: var(--bg); color: var(--text); }
+.gn .gn-more > .gmenu:hover, .cardbar .gmenu:hover, .gtools > .gmenu-wrap > .gmenu:hover,
+.gn .gn-more > .gmenu[aria-expanded="true"], .cardbar .gmenu[aria-expanded="true"], .gtools > .gmenu-wrap > .gmenu[aria-expanded="true"] {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.gn.sel .gn-more { display: none; }
+.gn:has(.gpop:not([hidden])) { z-index: 5; }
+.gn-more .gpop { min-width: 200px; cursor: default; }
+.gn-more .gpop button { white-space: nowrap; }
+.gpop .hint { display: block; font-size: 11.5px; color: var(--faint); margin-top: 1px; }
+
+/* The last step of every breadcrumb, where you are, is in the accent colour. */
+.gcrumb > a:last-child, .mb-crumb > :last-child, .tl-crumb > :last-child { color: var(--accent); }
+/* Hovering a breadcrumb link: white and bold. */
+.gcrumb a:hover, .mb-crumb a:hover, .tl-crumb a:hover { color: var(--text); font-weight: 700; text-decoration: none; }
