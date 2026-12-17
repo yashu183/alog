@@ -196,10 +196,10 @@ func behind(err error) error {
 	case errors.As(err, &closed):
 		return fmt.Errorf("this chat's branch %q is %s. Stop saving here and tell the user: they can resume it in alog (alog branch resume), or continue from the graph", closed.Branch, closed.Status)
 	case errors.Is(err, brain.ErrBranchGone):
-		return errors.New("this chat's branch no longer exists. Stop saving here and tell the user to continue from the graph (alog web, or alog open)")
+		return errors.New("this chat's branch no longer exists. Stop saving here and tell the user to continue from the graph (alog web)")
 	}
 	if errors.Is(err, brain.ErrBehind) {
-		return errors.New("this chat is behind its graph: the user continued from another point, or another chat saved first. Stop saving here and tell the user to continue in the chat alog opened, or from the graph (alog web, or alog open)")
+		return errors.New("this chat is behind its graph: the user continued from another point, or another chat saved first. Stop saving here and tell the user to continue in the chat alog opened, or from the graph (alog web)")
 	}
 	return err
 }
@@ -352,7 +352,7 @@ func (t tools) branchFrom(args json.RawMessage, client string) (string, error) {
 		return "", err
 	}
 	if err := t.open(brain.NewChatURL(brain.Seed(pack, newKey))); err != nil {
-		return "", fmt.Errorf("went back to %q, but couldn't open Claude Desktop (%v). The user can run: alog open --space %q --graph %q", target.Title, err, s.Info.Name, g.Name)
+		return "", fmt.Errorf("went back to %q, but couldn't open Claude Desktop (%v). The user can continue from %q in graph %q of space %q with Continue here in alog web", target.Title, err, target.Title, g.Name, s.Info.Name)
 	}
 	return fmt.Sprintf("Went back to %q. alog opened a new chat there, prefilled with the context up to that point, for the user to review and send. This chat is behind now: don't save anything more here.", target.Title), nil
 }
@@ -404,7 +404,7 @@ func (t tools) startChat(s *brain.Space, g brain.Graph, tip, client string) erro
 		return err
 	}
 	if err := t.open(brain.NewChatURL(brain.Seed(pack, key))); err != nil {
-		return fmt.Errorf("couldn't open Claude Desktop (%v). The user can run: alog open --space %q --graph %q", err, s.Info.Name, g.Name)
+		return fmt.Errorf("couldn't open Claude Desktop (%v). The user can start the chat from graph %q of space %q in alog web", err, g.Name, s.Info.Name)
 	}
 	return nil
 }

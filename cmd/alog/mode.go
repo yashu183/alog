@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"alog/internal/brain"
 	"alog/internal/config"
@@ -24,7 +23,6 @@ func cmdMode(args []string) error {
 	if err != nil {
 		return err
 	}
-	config.WarnOnce(home, cfg, os.Stderr)
 	if len(args) == 0 {
 		fmt.Printf("mode: %s\n  %s\n", cfg.Mode, modeMeaning(cfg.Mode))
 		return nil

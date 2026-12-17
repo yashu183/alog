@@ -518,9 +518,6 @@ func TestManualProjectKeepsSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	configure(eng)
-	if eng.OnTurnEnd != nil {
-		t.Fatal("manual mode distills decisions from turns")
-	}
 
 	seedFolder(t, home, dir)
 	start := sessionStart(t, "p1", dir, "startup")

@@ -10,11 +10,10 @@ records the prompt and decisions behind each change. It works with any agent. Se
 go install ./cmd/alog                       # from this repo; puts alog in ~/go/bin
 echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc
 alog install vscode                         # editor extension (add --cursor for Cursor)
-ollama pull qwen3:8b                        # optional: decisions inferred by a local model
 
 # once per project
 cd ~/code/my-app
-alog install claude-code                    # or: alog install cursor · or: alog init + alog run -- <agent>
+alog install claude-code                    # or: alog install cursor
 ```
 
 Then work with your agent as usual. Every turn becomes a checkpoint you can see in the editor
@@ -26,7 +25,7 @@ Supported agents:
 |---|---|---|
 | Claude Code | `alog install claude-code` (hooks) | prompts, every tool call, the agent's words (transcript), turn boundaries |
 | Cursor | `alog install cursor` (hooks) | prompts, tool calls, replies and thinking, turn boundaries |
-| Anything else (Aider, Codex CLI, Gemini CLI, scripts…) | `alog run -- <command>` | file checkpoints, turns guessed from quiet periods (no prompts) |
+| Anything else | `alog init`, then send events to `alog event` (see DESIGN.md) | whatever the agent sends |
 | Any MCP-capable agent | `alog mcp` as an MCP server | decisions the agent logs itself (`log_decision`) |
 
 ## In your editor (VS Code / Cursor)
@@ -67,16 +66,6 @@ alog install cursor            # hooks in .cursor/hooks.json (or --global for ~/
 
 alog uses only Cursor's observing hooks, never the ones that can allow or block an action.
 
-## Record any other agent
-
-```bash
-alog run -- aider              # or codex, gemini, your own script…
-alog run --agent bot --quiet 20s -- ./my-agent.sh
-```
-
-With no hooks to listen to, alog watches the files: a turn starts when files begin to change
-and is snapshotted once they've been quiet for `--quiet` (default 10s). Prompts aren't captured this way.
-
 ## Let the agent log its own decisions (MCP)
 
 `alog mcp` is an MCP server with one tool, `log_decision`. Agents that call it record their
@@ -87,7 +76,7 @@ claude mcp add alog -- ~/go/bin/alog mcp          # Claude Code
 # Cursor: add {"mcpServers": {"alog": {"command": "/path/to/alog", "args": ["mcp"]}}} to .cursor/mcp.json
 ```
 
-The decision joins the agent's open turn (under `alog run`, its own session).
+The decision joins the agent's open turn.
 
 ## Explore the history
 
@@ -120,7 +109,6 @@ Keys: `/` search, `j` / `k` next and previous snapshot (or node, in the Memory t
 alog rewind 7 --dry-run      # what would change, and what can't be undone (pushes, deploys…)
 alog rewind 7                # put the files back as they were after turn 7
 alog rewind <hash>           # undo a rewind: it prints the hash to go back to
-alog fork 7 ../try-redis     # a new working copy at turn 7 (a git worktree in git projects)
 ```
 
 `rewind` saves the current state first and never touches your `.git` or ignored files. It refuses
@@ -137,10 +125,7 @@ each agent turn is a node in it, and going back makes a real branch:
 
 ```bash
 alog rewind 2         # files back to turn 2, which becomes the head: later turns go inactive
-alog tree             # ● Add a login form → ● Validate the password ┬ ○ Store sessions in Redis
-                      #                                           └ ◉ Store sessions in cookies
-alog node use <id>    # make another turn active: its files come back (it shows what changes, and asks)
-alog node forget <id> # delete that branch: its snapshots, notes, events and index entries, for good
+alog web --open       # Memory tab: the tree, Continue here (files come back first), Forget
 ```
 
 - **The guard:** a Claude Code session whose turn is no longer on the active path is stopped at its next prompt.
@@ -155,29 +140,19 @@ For ideation as much as code. A **space** is a topic (or this repo).
 It holds **graphs**, one per idea or feature. A graph is a tree of checkpoints:
 
 ```bash
-alog space new "Startup ideas" && export ALOG_SPACE="Startup ideas"
-alog graph new pricing                       # a new graph starts with no context
-alog node add "Freemium model" --summary "Free for individuals, paid for teams"
-alog node add --decide "Charge per seat" --rejected "usage-based" --why "predictable bills"
-alog node add "Enterprise tier" --question "Is 3x too steep?"
-alog node use <seat-pricing id>              # go back: "Enterprise tier" goes inactive
-alog node add "Team bundles"                 # branches from there
-alog tree
-#   ● n8a4988a6  Freemium model  idea
-#   └─● n31b6fa1d  Seat-based pricing  decision
-#     ├─○ n21973941  Enterprise tier  idea · inactive
-#     └─◉ n9b787bcb  Team bundles  idea · head
-alog context | pbcopy                        # what a new chat from the head knows
-alog node forget <id>                        # deletes it and everything under it, for good
+alog space new "Startup ideas"               # or let Claude make one
+alog graph new pricing --space "Startup ideas"
+alog web --open                              # the Memory tab: the tree, what each node remembers
 ```
+
+Checkpoints and decisions come from your chats (Claude Desktop, the Code tab, the terminal) and from the web view.
 
 - **The isolation rules hold by construction:**
   - Context only ever comes from the active path: the head and its ancestors.
-  - Inactive branches and other graphs are never read. `alog context <inactive node>` is refused.
+  - Inactive branches and other graphs are never read. Context for an inactive node is refused.
   - A new node must name the head as its parent, so a stale chat can't write into a branch it isn't on.
-- **Branches can come back:** `alog node use <id>` makes any branch active again.
+- **Branches can come back:** **Continue here** in the web view makes any branch active again.
 - **Forgotten nodes can't:** forgetting deletes the files, and nothing is kept.
-- **Copying across graphs:** `alog node copy <id> --to <graph>` brings a decision into another graph as an independent copy.
 
 ### In Claude Desktop
 
@@ -198,7 +173,7 @@ claude plugin install alog@alog
 - **Go back:** say *"go back to the seat-pricing point"*.
   - alog opens a new chat there, prefilled with what was remembered up to that point. Review it and send.
   - The old chat can't save or read any more.
-- **From the terminal:** `alog open <node>` starts a new chat from any node.
+- **From the web view:** **Continue here** starts a new chat from any node.
 - **How chats are kept apart:** every chat alog starts gets a private **chat key**, bound to where that chat is.
   Without the right key, a chat can't read or write a branch, so nothing from another branch can leak in.
 - **One setting to change:** Claude's own memory sits outside alog, so turn it off where isolation matters.
@@ -230,19 +205,8 @@ claude plugin install alog@alog
 
 Restart Claude Desktop and any open Claude Code sessions after changing it: they read alog's instructions only when they start.
 
-## Decisions, inferred automatically
+## Secrets
 
-After each turn, alog asks a local model what the agent decided, using the agent's own words.
-It runs in the background, so the agent is never slowed down.
-
-```bash
-ollama pull qwen3:8b         # once (5 GB); without it no decisions are inferred
-alog show                    # ◦ inferred decisions, each with the sentence it came from
-alog extract 7 --dry-run     # try it on one turn without saving
-alog extract --all           # fill in turns recorded before the model was set up
-```
-
-Settings (model, thinking, provider, background) are in `.alog/config.json`.
 Secrets such as API keys and tokens are redacted before anything is written.
 
 ## Try it by hand

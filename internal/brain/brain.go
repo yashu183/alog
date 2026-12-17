@@ -177,7 +177,7 @@ func (e *StaleError) Error() string {
 	case e.Parent == "":
 		return fmt.Sprintf("graph %q already has nodes: name the head %s as the parent", e.Graph, e.Head)
 	case e.ParentActive:
-		return fmt.Sprintf("%s is behind the head %s of graph %q: continue from %s first (alog node use %s), or load the head's context", e.Parent, e.Head, e.Graph, e.Parent, e.Parent)
+		return fmt.Sprintf("%s is behind the head %s of graph %q: continue from %s first (Continue here in alog web), or load the head's context", e.Parent, e.Head, e.Graph, e.Parent)
 	default:
 		return fmt.Sprintf("%s is not on the active path of graph %q (head %s): start a new chat from the graph instead of continuing this one", e.Parent, e.Graph, e.Head)
 	}

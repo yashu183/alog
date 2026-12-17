@@ -848,3 +848,4 @@ and visible:
 13. ✅ **Branches, phase 1:** branch records with selected, live, parked and abandoned states, selection with an optional reason, anchored confirmations, `revises` kept on one path, copy provenance, consistency checks and needs-review
 14. ✅ **Branches, phase 2:** chats bound to branches by id, parallel writes to live branches, `explore` (MCP, CLI, web), capture and code sessions on their branch
 15. **Branches, phase 3:** cross-branch comparison, and opt-in alternatives in a chat's context
+16. ✅ **Cleanup (Dec 2026):** removed `alog run`, `fork`, `extract` (with the local model and the per-turn background job), `tree`, `node` and `open`. The web view and chat tools cover the graph commands, and auto mode saves a plain checkpoint per turn (the prompt as heading, the reply's opening as summary). `alog context` stays as plumbing for Claude Code seeds too long for a link. Sections above that describe these commands are history.

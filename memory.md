@@ -851,3 +851,12 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - The Code tab icon's brackets are centred in its window. Tiles no longer have a tooltip repeating their name.
 - 2026-12-17: Timeline has a sessions level, per the user. Project → sessions (each named by its first prompt, with "N turns · ago", newest first, plus an "All turns" tile) → that session's turns. URLs are `/t?in=terminal&p=<root>` for the sessions and `/?sn=<session>` (plus `&p=` for another repo) for one session's turns. `withP` keeps `sn` on page links but not API calls. Sessions are grouped client-side from `/api/log`.
 - 2026-12-17: Web paths renamed, per the user. `/timeline` (was `/t`) and `/memory`, `/memory?in=…&s=…`, `/memory/<space>/<graph>[/<node>]` (was `/g…`). Old `/t` and `/g…` links still load: route() rewrites them in place.
+
+## 2026-12-17 — CLI cleanup
+
+- Removed, per the user: `alog run`, `fork`, `extract` (and the background extraction after every turn: engine.OnTurnEnd, SetExtracted), `tree`, `node`, `open`. The web page and chat tools cover the graph commands. Old records with `fork_of` or inferred decisions still display.
+- `alog --help` is grouped: Project history, Memory graphs, The web page, Setup, and "Used by other programs" (hook, mcp, event, context, capture-work/import). The user wanted the plumbing listed, not hidden.
+- Kept `alog context` as plumbing. A Claude Code session opened from a code node runs it when its context is too long for the link (brain.CodeSeed), and that seed has no chat key for the MCP tool.
+- Kept `branch review|resolve` pending the user's call. Nothing else unblocks a graph that needs review (saving is refused, and the web only shows a banner).
+- Messages that named removed commands now point to alog web ("Continue here", "Forget").
+- 2026-12-17 (cont.): User chose plain checkpoints for auto mode. internal/extract (the Ollama model) is deleted. Auto capture saves one checkpoint per turn: title from the prompt ("Continued from alog" for a seeded chat), summary from the reply's first paragraph. Config's `extract` section is gone (old files with it still load), and so is the deprecation-warning machinery. User kept `branch review|resolve`. `capture-import` is listed as a user command. README and DESIGN (roadmap item 16) are updated.

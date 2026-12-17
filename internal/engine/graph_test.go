@@ -13,7 +13,6 @@ import (
 	"alog/internal/engine"
 	"alog/internal/event"
 	"alog/internal/index"
-	"alog/internal/record"
 	"alog/internal/shadow"
 )
 
@@ -194,40 +193,6 @@ func objects(t *testing.T, eng *engine.Engine) string {
 		t.Fatal(err)
 	}
 	return string(out)
-}
-
-// A background extraction that finishes after a forget rewrote the history
-// still saves its decisions on the right turn, or nothing if it was forgotten.
-func TestExtractionAfterForget(t *testing.T) {
-	h := newHarness(t)
-	sp, _ := brain.OpenRepoSpace(h.dir)
-	g, _ := sp.NewGraph("login", "")
-	h.turn("s1", "A", "main.go", "package main // A\n")
-	h.turn("s1", "B", "main.go", "package main // B\n")
-	a, b := h.node(sp, g.ID, "A"), h.node(sp, g.ID, "B")
-	if _, err := h.eng.ActivateNode(sp, g.ID, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	h.turn("s2", "C", "main.go", "package main // C\n")
-	c := h.node(sp, g.ID, "C")
-	cNote, _ := h.eng.Repo.Entry(c.Snapshot)
-	bNote, _ := h.eng.Repo.Entry(b.Snapshot)
-	if _, err := h.eng.ForgetNodes(sp, g.ID, b.ID); err != nil {
-		t.Fatal(err)
-	}
-	// C's hash changed: the old one is gone, but its turn is found again.
-	d := []event.DecisionPayload{{What: "Use cookies", Source: "model:test"}}
-	if err := h.eng.SetExtractedTurn(c.Snapshot, record.Parse(cNote.Note), "model:test", d); err != nil {
-		t.Fatal(err)
-	}
-	c = h.node(sp, g.ID, "C")
-	if en, _ := h.eng.Repo.Entry(c.Snapshot); !strings.Contains(en.Note, "Use cookies") {
-		t.Fatalf("decision not saved on C: %s", en.Note)
-	}
-	// B was forgotten: nothing to save, and no error.
-	if err := h.eng.SetExtractedTurn(b.Snapshot, record.Parse(bNote.Note), "model:test", d); err != nil {
-		t.Fatalf("extraction of a forgotten turn: %v", err)
-	}
 }
 
 // Graphs exist but none is in use (the user forgot the current one): turns

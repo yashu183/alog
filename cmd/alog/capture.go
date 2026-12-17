@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,7 +17,6 @@ import (
 	"alog/internal/capture"
 	"alog/internal/config"
 	"alog/internal/event"
-	"alog/internal/extract"
 	"alog/internal/store"
 )
 
@@ -124,36 +122,22 @@ func cmdCaptureWork(args []string) error {
 }
 
 func runCaptureWork(home string, sess capture.Session) error {
-	cfg, err := config.Load(home)
-	if err != nil {
-		return err
-	}
-	distill := func(ctx context.Context, in extract.TurnInput) (extract.Distilled, string, error) {
-		return extract.RunDistill(ctx, cfg.Extract, in)
-	}
-	err = capture.Work(context.Background(), home, sess, distill, transcriptReading, func(err error) { logCaptureError(home, err) })
+	err := capture.Work(home, sess, transcriptReading)
 	if err != nil {
 		logCaptureError(home, err)
 	}
 	return err
 }
 
-// transcriptReading reads a turn's Claude Code transcript: the agent's
-// readable reasoning for it (Claude Code often keeps only a signature, so
-// usually empty), the person's earlier messages in the session, and whether
-// the agent saved the turn itself with alog's tools. The transcript is only
-// read.
+// transcriptReading reads a turn's Claude Code transcript for whether the
+// agent saved the turn itself with alog's tools. The transcript is only read.
 func transcriptReading(t capture.Turn) capture.Reading {
 	if t.Transcript == "" {
 		return capture.Reading{}
 	}
-	var earlier []string
 	for _, x := range claudecode.Turns(t.Transcript) {
 		if !x.Start.Before(t.Start.Add(-5*time.Second)) && (t.End.IsZero() || !x.Start.After(t.End)) {
-			return capture.Reading{Reasoning: x.Reasoning, Earlier: earlier, Saved: savedWithAlog(x.Tools)}
-		}
-		if p := capture.CleanPrompt(x.Prompt); p != "" {
-			earlier = append(earlier, p)
+			return capture.Reading{Saved: savedWithAlog(x.Tools)}
 		}
 	}
 	return capture.Reading{}
@@ -196,7 +180,7 @@ func cmdCaptureImport(args []string) error {
 	if err := capture.Enqueue(home, sess, *cwd, turns); err != nil {
 		return err
 	}
-	fmt.Printf("importing %d turns (the local model takes a while per turn)…\n", len(turns))
+	fmt.Printf("importing %d turns…\n", len(turns))
 	return runCaptureWork(home, sess)
 }
 

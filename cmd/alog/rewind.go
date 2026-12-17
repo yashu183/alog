@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"alog/internal/engine"
@@ -166,7 +165,7 @@ func cmdRewind(args []string) error {
 	fmt.Printf("Undo with: alog rewind %s\n", short(undo))
 	if res.Node != nil {
 		fmt.Printf("The memory graph continues from %q now: the next turn branches from it.\n", res.Node.Title)
-		fmt.Println("  Sessions still on the old branch are asked to start a new one (alog open, or run claude again).")
+		fmt.Println("  Sessions still on the old branch are asked to start a new one (from the web page, or run claude again).")
 	}
 	return nil
 }
@@ -212,88 +211,6 @@ func orEmpty(s []string) []string {
 	return s
 }
 
-func cmdFork(args []string) error {
-	fs := flag.NewFlagSet("fork", flag.ExitOnError)
-	noGit := fs.Bool("no-git", false, "plain copy, even in a git project")
-	dir := fs.String("dir", ".", "project directory")
-	pos := parseArgs(fs, args)
-	if len(pos) != 2 {
-		return errors.New("usage: alog fork <ref> <new-dir> [--no-git]")
-	}
-	eng, err := engine.Open(*dir)
-	if err != nil {
-		return err
-	}
-	target, n, err := history.Resolve(eng.Repo, pos[0])
-	if err != nil {
-		return err
-	}
-	dest, err := filepath.Abs(pos[1])
-	if err != nil {
-		return err
-	}
-	if entries, err := os.ReadDir(dest); err == nil && len(entries) > 0 {
-		return fmt.Errorf("%s already exists and isn't empty", dest)
-	}
-	root := eng.Store.Root
-	if rel, err := filepath.Rel(root, dest); err == nil && !strings.HasPrefix(rel, "..") {
-		return fmt.Errorf("the fork can't go inside the project (%s): pick a directory outside it", root)
-	}
-
-	// In a git project, start from a git worktree at the commit the snapshot
-	// was based on, so the fork has the project's history and can branch.
-	base := ""
-	if g := n.GitAfter; g != nil && g.Head != "" && !*noGit {
-		if _, err := shadow.ProjectGit(root, "cat-file", "-e", g.Head+"^{commit}"); err == nil {
-			base = g.Head
-		}
-	}
-	if base != "" {
-		if _, err := shadow.ProjectGit(root, "worktree", "add", "--detach", dest, base); err != nil {
-			return err
-		}
-	} else if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
-	}
-
-	// Put the snapshot's files on top, and remove files it didn't have.
-	if err := eng.Repo.Export(target.Hash, dest); err != nil {
-		return err
-	}
-	if base != "" {
-		want, err := eng.Repo.Files(target.Hash)
-		if err != nil {
-			return err
-		}
-		keep := map[string]bool{}
-		for _, f := range want {
-			keep[f] = true
-		}
-		out, err := shadow.ProjectGit(dest, "ls-files", "-z")
-		if err != nil {
-			return err
-		}
-		for _, f := range strings.Split(out, "\x00") {
-			if f != "" && !keep[f] {
-				if err := os.Remove(filepath.Join(dest, filepath.FromSlash(f))); err != nil && !os.IsNotExist(err) {
-					return err
-				}
-			}
-		}
-	}
-
-	if _, err := engine.InitFork(dest, root+"@"+short(target.Hash)); err != nil {
-		return err
-	}
-	fmt.Printf("Forked %s into %s\n", describeSnapshot(target, n), dest)
-	if base != "" {
-		fmt.Printf("  git: a worktree of your repo at %s (detached), with the snapshot's changes uncommitted on top\n", short(base))
-		fmt.Println("  keep it as a branch with: git switch -c <name>    remove it with: git worktree remove <dir>")
-	}
-	fmt.Println("  alog is tracking it, starting from that snapshot. Open your agent there to try another path.")
-	return nil
-}
-
 // describeSnapshot names a snapshot for a sentence: "turn 7 (3f2a1b9) “add rate limiting”".
 func describeSnapshot(e shadow.Entry, n record.Note) string {
 	switch n.Kind {
@@ -328,4 +245,12 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// short is a snapshot hash cut to seven characters, as git shows it.
+func short(h string) string {
+	if len(h) > 7 {
+		return h[:7]
+	}
+	return h
 }

@@ -55,7 +55,7 @@ func (s *Space) Context(gid, nid string) (Pack, error) {
 		if _, err := s.loadNode(gid, nid); err != nil {
 			return Pack{}, err
 		}
-		return Pack{}, fmt.Errorf("node %s is %w of graph %q (head %s): make it active first (alog node use %s)", nid, ErrInactive, g.Name, g.Head, nid)
+		return Pack{}, fmt.Errorf("node %s is %w of graph %q (head %s): make it active first (Continue here in alog web)", nid, ErrInactive, g.Name, g.Head)
 	}
 	return s.pack(g, nid, active[:end+1]), nil
 }

@@ -10,10 +10,8 @@ import (
 	"strings"
 
 	"alog/internal/brain"
-	"alog/internal/brainmcp"
 	"alog/internal/engine"
 	"alog/internal/store"
-	"alog/internal/view"
 )
 
 // listFlag collects a flag given more than once (--rejected a --rejected b).
@@ -264,281 +262,42 @@ func cmdGraph(args []string) error {
 	return errors.New(usage)
 }
 
-// ---------------------------------------------------------------------------
-// alog node
-
-func cmdNode(args []string) error {
-	const usage = "usage: alog node add <title> | show <node> | use <node> | edit <node> | forget <node> | copy <node> --to <graph>"
-	if len(args) == 0 {
-		return errors.New(usage)
+// confirmWord asks the user to type a word, for actions that can't be undone.
+func confirmWord(word string) bool {
+	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		fmt.Println("(no terminal to ask: pass --yes)")
+		return false
 	}
-	fs := flag.NewFlagSet("node", flag.ExitOnError)
-	f := addSpaceFlags(fs)
-	kind := fs.String("kind", "", "idea, decision or note (add; default idea, or decision with --decide)")
-	summary := fs.String("summary", "", "what this node remembers")
-	title := fs.String("title", "", "new title (edit)")
-	parent := fs.String("parent", "", "parent node (add; default the head, and anything else is refused)")
-	decide := fs.String("decide", "", "the choice made (a decision)")
-	why := fs.String("why", "", "why it was chosen")
-	var rejected, questions listFlag
-	fs.Var(&rejected, "rejected", "an option that was turned down (repeatable)")
-	fs.Var(&questions, "question", "an open question (repeatable)")
-	to := fs.String("to", "", "graph to copy into (copy)")
-	yes := fs.Bool("yes", false, "don't ask (forget)")
-	pos := parseArgs(fs, args[1:])
-	s, g, err := openGraph(f)
-	if err != nil {
-		return err
-	}
-	color := colorEnabled()
-
-	switch args[0] {
-	case "add":
-		n := brain.Node{Kind: brain.Kind(*kind), Title: strings.Join(pos, " "), Summary: *summary, Questions: questions, Source: "cli"}
-		if *decide != "" {
-			n.Decision = &brain.Choice{Choice: *decide, Rejected: rejected, Why: *why}
-			if n.Kind == "" {
-				n.Kind = brain.Decision
-			}
-		}
-		n.Parent = g.Head
-		if *parent != "" {
-			p, err := s.Node(g.ID, *parent)
-			if err != nil {
-				return err
-			}
-			n.Parent = p.ID
-		}
-		if pack, err := s.Context(g.ID, n.Parent); err == nil {
-			n.Fingerprint = pack.Fingerprint
-		}
-		n, err = s.Add(g.ID, n)
-		if err != nil {
-			return err
-		}
-		if *f.json {
-			return printJSON(n)
-		}
-		fmt.Printf("added %s %s %q to graph %q (now the head)\n", n.Kind, n.ID, n.Title, g.Name)
-		return nil
-
-	case "show":
-		n, err := nodeArg(s, g, pos)
-		if err != nil {
-			return err
-		}
-		status := nodeStatus(s, g, n)
-		if *f.json {
-			return printJSON(map[string]any{"node": n, "status": status})
-		}
-		view.RenderNode(os.Stdout, n, status, view.Options{Color: color})
-		return nil
-
-	case "use":
-		n, err := nodeArg(s, g, pos)
-		if err != nil {
-			return err
-		}
-		prev := g.Head
-		if eng := repoEngine(s); eng != nil && n.Kind == brain.Code {
-			// A code node: the project's files go back to its snapshot.
-			plan, _, err := planRewind(eng, n.Snapshot)
-			if err != nil {
-				return err
-			}
-			if !*f.json {
-				printPlan(eng, plan, true)
-			}
-			if !plan.NothingToDo && !*yes && !confirm("\nPut the files back and continue from here?") {
-				return errors.New("cancelled")
-			}
-			if _, err := eng.ActivateNode(s, g.ID, n.ID); err != nil {
-				return err
-			}
-		} else if prev, err = s.Activate(g.ID, n.ID); err != nil {
-			return err
-		}
-		if *f.json {
-			return printJSON(map[string]string{"head": n.ID, "previous": prev})
-		}
-		fmt.Printf("continuing from %s %q: it's the head of graph %q now\n", n.ID, n.Title, g.Name)
-		if prev != "" && prev != n.ID {
-			if ok, _ := s.IsActive(g.ID, prev); !ok {
-				fmt.Printf("  %s and the nodes after it are inactive (still there, alog node use %s brings them back)\n", prev, prev)
-			}
-		}
-		fmt.Println("  start a new chat from here: alog context | pbcopy, then paste it")
-		return nil
-
-	case "edit":
-		n, err := nodeArg(s, g, pos)
-		if err != nil {
-			return err
-		}
-		set := map[string]bool{}
-		fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
-		n, err = s.Edit(g.ID, n.ID, func(e *brain.Node) {
-			if set["title"] {
-				e.Title = *title
-			}
-			if set["summary"] {
-				e.Summary = *summary
-			}
-			if set["question"] {
-				e.Questions = questions
-			}
-			if set["decide"] || set["rejected"] || set["why"] {
-				d := brain.Choice{}
-				if e.Decision != nil {
-					d = *e.Decision
-				}
-				if set["decide"] {
-					d.Choice = *decide
-				}
-				if set["rejected"] {
-					d.Rejected = rejected
-				}
-				if set["why"] {
-					d.Why = *why
-				}
-				e.Decision = &d
-			}
-		})
-		if err != nil {
-			return err
-		}
-		if *f.json {
-			return printJSON(n)
-		}
-		fmt.Printf("updated %s %q (the old text is gone)\n", n.ID, n.Title)
-		return nil
-
-	case "forget":
-		n, err := nodeArg(s, g, pos)
-		if err != nil {
-			return err
-		}
-		gone, err := s.Subtree(g.ID, n.ID)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("This deletes %d %s for good. It can't be undone:\n", len(gone), plural(len(gone), "node", "nodes"))
-		for _, x := range gone {
-			fmt.Printf("  %s  %s\n", x.ID, x.Title)
-		}
-		if !*yes && !confirmWord("forget") {
-			return errors.New("nothing deleted")
-		}
-		if eng := repoEngine(s); eng != nil {
-			res, err := eng.ForgetNodes(s, g.ID, n.ID)
-			if err != nil {
-				return err
-			}
-			gone = res.Nodes
-			reportCodeForget(res)
-		} else if gone, err = s.Forget(g.ID, n.ID); err != nil {
-			return err
-		}
-		fmt.Printf("forgot %d %s\n", len(gone), plural(len(gone), "node", "nodes"))
-		if g2, err := s.Graph(g.ID); err == nil {
-			if g2.Head == "" {
-				fmt.Println("  the graph is empty now")
-			} else if g2.Head != g.Head {
-				fmt.Printf("  the head moved to %s\n", g2.Head)
-			}
-		}
-		return nil
-
-	case "copy":
-		n, err := nodeArg(s, g, pos)
-		if err != nil {
-			return err
-		}
-		if *to == "" {
-			return errors.New("usage: alog node copy <node> --to <graph>")
-		}
-		dst, err := s.Graph(*to)
-		if err != nil {
-			return err
-		}
-		c, err := s.Copy(g.ID, n.ID, dst.ID)
-		if err != nil {
-			return err
-		}
-		if *f.json {
-			return printJSON(c)
-		}
-		fmt.Printf("copied %q into graph %q as %s (an independent copy)\n", c.Title, dst.Name, c.ID)
-		return nil
-	}
-	return errors.New(usage)
+	fmt.Printf("Type %s to confirm: ", word)
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.TrimSpace(line) == word
 }
 
-func nodeArg(s *brain.Space, g brain.Graph, pos []string) (brain.Node, error) {
-	if len(pos) != 1 {
-		return brain.Node{}, errors.New("name one node (its id, or the start of it)")
+// repoEngine is the project engine of a repo space, or nil for an ideation
+// space. Code nodes need it: their snapshots live in the project's shadow repo.
+func repoEngine(s *brain.Space) *engine.Engine {
+	if s.Info.Kind != brain.KindRepo {
+		return nil
 	}
-	return s.Node(g.ID, pos[0])
+	eng, err := engine.Open(filepath.Dir(filepath.Dir(s.Dir))) // <repo>/.alog/brain
+	if err != nil {
+		return nil
+	}
+	return eng
 }
 
-func nodeStatus(s *brain.Space, g brain.Graph, n brain.Node) string {
-	if n.ID == g.Head {
-		return "head"
+func reportCodeForget(res engine.ForgetResult) {
+	if res.Commits == 0 {
+		return
 	}
-	if ok, _ := s.IsActive(g.ID, n.ID); ok {
-		return "active"
-	}
-	return "inactive"
+	fmt.Printf("deleted %d %s (%d agent %s) from alog's history, with their notes, events and step snapshots\n",
+		res.Commits, plural(res.Commits, "snapshot", "snapshots"), res.Turns, plural(res.Turns, "turn", "turns"))
+	fmt.Println("  alog can't delete the agent's own transcripts (e.g. ~/.claude/projects): delete those sessions there if needed")
 }
 
-// ---------------------------------------------------------------------------
-// alog tree, alog context
-
-func cmdTree(args []string) error {
-	fs := flag.NewFlagSet("tree", flag.ExitOnError)
-	f := addSpaceFlags(fs)
-	parseArgs(fs, args)
-	s, g, err := openGraph(f)
-	if err != nil {
-		return err
-	}
-	nodes, err := s.Nodes(g.ID)
-	if err != nil {
-		return err
-	}
-	path, err := s.ActivePath(g.ID)
-	if err != nil {
-		return err
-	}
-	active := map[string]bool{}
-	for _, n := range path {
-		active[n.ID] = true
-	}
-	if *f.json {
-		type item struct {
-			brain.Node
-			Status string `json:"status"`
-		}
-		out := struct {
-			Space string      `json:"space"`
-			Graph brain.Graph `json:"graph"`
-			Nodes []item      `json:"nodes"`
-		}{Space: s.Info.Name, Graph: g, Nodes: []item{}}
-		for _, n := range nodes {
-			st := "inactive"
-			if n.ID == g.Head {
-				st = "head"
-			} else if active[n.ID] {
-				st = "active"
-			}
-			out.Nodes = append(out.Nodes, item{n, st})
-		}
-		return printJSON(out)
-	}
-	view.RenderTree(os.Stdout, g, nodes, active, view.Options{Color: colorEnabled()})
-	return nil
-}
-
+// cmdContext prints what a new chat from a node would know. A Claude Code
+// session opened from a code node runs it when its context is too long for
+// the link.
 func cmdContext(args []string) error {
 	fs := flag.NewFlagSet("context", flag.ExitOnError)
 	f := addSpaceFlags(fs)
@@ -564,122 +323,4 @@ func cmdContext(args []string) error {
 	}
 	fmt.Print(pack.Markdown)
 	return nil
-}
-
-// confirmWord asks the user to type a word, for actions that can't be undone.
-func confirmWord(word string) bool {
-	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
-		fmt.Println("(no terminal to ask: pass --yes)")
-		return false
-	}
-	fmt.Printf("Type %s to confirm: ", word)
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	return strings.TrimSpace(line) == word
-}
-
-// cmdOpen starts a new Claude Desktop chat from a node: the node becomes the
-// head ("continue from here"), and the chat opens prefilled with what it
-// remembers and its chat key.
-func cmdOpen(args []string) error {
-	fs := flag.NewFlagSet("open", flag.ExitOnError)
-	f := addSpaceFlags(fs)
-	printOnly := fs.Bool("print", false, "print the claude:// link instead of opening it")
-	seedOnly := fs.Bool("seed", false, "print the first message instead of opening it (to paste anywhere)")
-	code := fs.Bool("code", false, "open a Claude Code session in the project (the default from a code node)")
-	yes := fs.Bool("yes", false, "don't ask before putting files back (from a code node)")
-	pos := parseArgs(fs, args)
-	s, g, err := openGraph(f)
-	if err != nil {
-		return err
-	}
-	tip := g.Head
-	if len(pos) > 0 {
-		n, err := s.Node(g.ID, pos[0])
-		if err != nil {
-			return err
-		}
-		if n.ID != g.Head {
-			if eng := repoEngine(s); eng != nil && n.Kind == brain.Code {
-				// The project's files go back to the node's snapshot first.
-				plan, _, err := planRewind(eng, n.Snapshot)
-				if err != nil {
-					return err
-				}
-				printPlan(eng, plan, true)
-				if !plan.NothingToDo && !*yes && !confirm("\nPut the files back and continue from here?") {
-					return errors.New("cancelled")
-				}
-				if _, err := eng.ActivateNode(s, g.ID, n.ID); err != nil {
-					return err
-				}
-			} else if _, err := s.Activate(g.ID, n.ID); err != nil {
-				return err
-			}
-			fmt.Fprintf(os.Stderr, "continuing from %s %q: nodes after it are inactive now\n", n.ID, n.Title)
-		}
-		tip = n.ID
-	}
-	pack, err := s.Context(g.ID, tip)
-	if err != nil {
-		return err
-	}
-	var seed, link string
-	if eng := repoEngine(s); eng != nil && (*code || tipKind(s, g.ID, tip) == brain.Code) {
-		// A new Claude Code session in the project: alog's hooks bind it to
-		// the head when it starts, so it needs no chat key.
-		seed = brain.CodeSeed(pack)
-		link = brain.NewCodeURL(seed, eng.Store.Root)
-	} else {
-		key, err := s.IssueKey(g.ID, tip, "cli")
-		if err != nil {
-			return err
-		}
-		seed = brain.Seed(pack, key)
-		link = brain.NewChatURL(seed)
-	}
-	switch {
-	case *seedOnly:
-		fmt.Print(seed)
-	case *printOnly:
-		fmt.Println(link)
-	default:
-		if err := brainmcp.OpenURL(link); err != nil {
-			return fmt.Errorf("couldn't open Claude Desktop (%w). Paste this instead: alog open --seed", err)
-		}
-		app := "Claude Desktop chat"
-		if strings.HasPrefix(link, "claude://code/") {
-			app = "Claude Code session"
-		}
-		fmt.Printf("opened a new %s from %q (%d %s remembered). Review the message and send it.\n", app, g.Name, len(pack.Path), plural(len(pack.Path), "node", "nodes"))
-	}
-	return nil
-}
-
-// repoEngine is the project engine of a repo space, or nil for an ideation
-// space. Code nodes need it: their snapshots live in the project's shadow repo.
-func repoEngine(s *brain.Space) *engine.Engine {
-	if s.Info.Kind != brain.KindRepo {
-		return nil
-	}
-	eng, err := engine.Open(filepath.Dir(filepath.Dir(s.Dir))) // <repo>/.alog/brain
-	if err != nil {
-		return nil
-	}
-	return eng
-}
-
-func tipKind(s *brain.Space, gid, nid string) brain.Kind {
-	if n, err := s.Node(gid, nid); err == nil {
-		return n.Kind
-	}
-	return ""
-}
-
-func reportCodeForget(res engine.ForgetResult) {
-	if res.Commits == 0 {
-		return
-	}
-	fmt.Printf("deleted %d %s (%d agent %s) from alog's history, with their notes, events and step snapshots\n",
-		res.Commits, plural(res.Commits, "snapshot", "snapshots"), res.Turns, plural(res.Turns, "turn", "turns"))
-	fmt.Println("  alog can't delete the agent's own transcripts (e.g. ~/.claude/projects): delete those sessions there if needed")
 }

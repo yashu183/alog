@@ -80,7 +80,7 @@ func decisionLogger(root string) mcp.LogFunc {
 }
 
 // pickSession chooses the session a decision belongs to: the one named by
-// ALOG_SESSION (set by `alog run`), else the most recently active session with
+// ALOG_SESSION (set by whoever starts the agent), else the most recently active session with
 // an open turn, else the most recent session (the decision joins its last turn).
 func pickSession(st store.Store, named string) (store.SessionState, error) {
 	if named != "" {

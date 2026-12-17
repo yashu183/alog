@@ -15,7 +15,6 @@
 package capture
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +28,6 @@ import (
 
 	"alog/internal/brain"
 	"alog/internal/event"
-	"alog/internal/extract"
 	"alog/internal/store"
 )
 
@@ -110,16 +108,9 @@ func Handle(home string, ev event.Event) (queued bool, err error) {
 	return false, nil
 }
 
-// Distiller turns one turn into memory. RunDistill with the user's settings
-// is the real one; without a model it returns an error and Work falls back to
-// a plain checkpoint.
-type Distiller func(ctx context.Context, in extract.TurnInput) (extract.Distilled, string, error)
-
 // Reading is what a turn's transcript tells capture beyond the prompt and
 // reply.
 type Reading struct {
-	Reasoning string   // the agent's readable reasoning for the turn
-	Earlier   []string // the person's earlier messages in the session, oldest first
 	// Saved is true when the agent saved the turn itself with alog's tools
 	// (checkpoint, decide or new_graph), so capture doesn't save it twice.
 	Saved bool
@@ -128,11 +119,10 @@ type Reading struct {
 // Reader reads a turn's transcript, if it can.
 type Reader func(t Turn) Reading
 
-// Work turns the session's queued turns into memory, oldest first. One worker
-// runs per session at a time; others wait, then find the queue empty. Errors
-// from the model only cost the turn its decisions: the checkpoint is still
-// saved.
-func Work(ctx context.Context, home string, sess Session, distill Distiller, read Reader, logf func(error)) error {
+// Work turns the session's queued turns into memory, oldest first: one
+// checkpoint per turn. One worker runs per session at a time; others wait,
+// then find the queue empty.
+func Work(home string, sess Session, read Reader) error {
 	unlock, err := store.LockPath(statePath(home, sess) + ".work")
 	if err != nil {
 		return err
@@ -153,7 +143,7 @@ func Work(ctx context.Context, home string, sess Session, distill Distiller, rea
 			})
 		}
 		t := st.Queue[0]
-		off, err := saveTurn(ctx, home, &st, t, distill, read, logf)
+		off, err := saveTurn(home, &st, t, read)
 		if err != nil {
 			return err
 		}
@@ -170,22 +160,17 @@ func Work(ctx context.Context, home string, sess Session, distill Distiller, rea
 	}
 }
 
-// saveTurn writes one turn: a checkpoint, then its decisions. It reports
-// whether the session must stop saving.
-func saveTurn(ctx context.Context, home string, st *state, t Turn, distill Distiller, read Reader, logf func(error)) (off bool, err error) {
+// saveTurn writes one turn as a checkpoint: the prompt as its heading and
+// the reply's opening as its summary. It reports whether the session must
+// stop saving.
+func saveTurn(home string, st *state, t Turn, read Reader) (off bool, err error) {
 	if st.Key == "" && utf8.RuneCountInString(t.Reply) < MinReply {
 		return false, nil
 	}
-	in := extract.TurnInput{Prompt: t.Prompt, Reply: t.Reply}
-	if read != nil {
-		r := read(t)
-		if r.Saved {
-			return false, nil // already in the graph: the agent saved it with alog's tools
-		}
-		in.Reasoning, in.Earlier = r.Reasoning, r.Earlier
+	if read != nil && read(t).Saved {
+		return false, nil // already in the graph: the agent saved it with alog's tools
 	}
 	var s *brain.Space
-	var candidates []brain.Node
 	if st.Key != "" {
 		s, err = brain.OpenSpace(st.Space)
 		if errors.Is(err, brain.ErrNotFound) {
@@ -194,188 +179,14 @@ func saveTurn(ctx context.Context, home string, st *state, t Turn, distill Disti
 		if err != nil {
 			return false, err
 		}
-		candidates, err = currentDecisions(home, s, st.Graph, st.Key)
-		if errors.Is(err, brain.ErrNotFound) || errors.Is(err, brain.ErrNoKey) {
-			return true, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		for _, c := range candidates {
-			in.Candidates = append(in.Candidates, extract.Candidate{Statement: c.Decision.Choice, By: c.Decision.By})
-		}
+	} else if s, err = start(home, st, t.Prompt); err != nil {
+		return false, err
 	}
-
-	d, src, err := distill(ctx, in)
-	if err != nil {
-		if logf != nil && !errors.Is(err, extract.ErrNoModel) {
-			logf(fmt.Errorf("distilling a turn: %w", err))
-		}
-		d, src = plain(t), ""
-	}
-	if d.Title == "" {
-		d.Title = title(t.Prompt)
-	}
-	if d.Summary == "" && src == "" {
-		d.Summary = plain(t).Summary // no model ran: the reply's opening
-	}
-
-	if st.Key == "" {
-		if s, err = start(home, st, d.GraphName, t.Prompt); err != nil {
-			return false, err
-		}
-	}
-	source := st.Agent
-	if src != "" {
-		source += ", " + src
-	}
-
-	// Decide what happens to every record before writing anything, so the
-	// checkpoint's summary states what was actually saved.
-	steps := plan(home, s, st, d, candidates)
-	if src != "" {
-		var lines []string
-		if d.Context != "" {
-			lines = append(lines, d.Context)
-		}
-		// What's new first, then what was confirmed.
-		for _, confirms := range []bool{false, true} {
-			for _, x := range steps {
-				if x.line != "" && (x.confirm != "") == confirms {
-					lines = append(lines, x.line)
-				}
-			}
-		}
-		d.Summary = strings.Join(lines, " ")
-	}
-	idea, err := s.AddAs(st.Graph, st.Key, brain.Node{Kind: brain.Idea, Title: d.Title, Summary: d.Summary, Questions: d.Questions, Source: source, Surface: brain.EnvSurface()})
+	_, err = s.AddAs(st.Graph, st.Key, brain.Node{Kind: brain.Idea, Title: title(t.Prompt), Summary: opening(t.Reply), Source: st.Agent, Surface: brain.EnvSurface()})
 	if err != nil {
 		return stopped(err)
 	}
-	for _, x := range steps {
-		var err error
-		switch {
-		case x.confirm != "":
-			// Confirmed or accepted: the original node keeps its wording
-			// and sentence. The person's new sentence is a confirmation
-			// anchored on this turn's checkpoint, so it applies only to
-			// paths through this turn, never to another branch.
-			err = s.Confirm(st.Graph, x.confirm, idea.ID, x.evidence)
-			if errors.Is(err, brain.ErrNotFound) || errors.Is(err, brain.ErrInactive) {
-				err = nil
-			}
-		case x.revises != "":
-			x.node.Source, x.node.Surface = source, brain.EnvSurface()
-			_, _, err = s.DecideAs(st.Graph, st.Key, x.node, x.revises)
-		default:
-			// Not DecideAs: its repeat check goes by shared words, and would
-			// take "Config format: TOML" for "Config format: YAML". plan has
-			// already told repeats apart.
-			x.node.Source, x.node.Surface = source, brain.EnvSurface()
-			_, err = s.AddAs(st.Graph, st.Key, x.node)
-		}
-		if err != nil {
-			if off, err := stopped(err); off || err != nil {
-				return off, err
-			}
-		}
-	}
 	return false, nil
-}
-
-// step is what saving one record of a turn does: confirm (or accept) an
-// existing decision in place, add a decision, or add one that replaces
-// another. line is how the summary states it.
-type step struct {
-	confirm  string // id of the existing decision confirmed or accepted
-	evidence string // the person's sentence confirming it
-	node     brain.Node
-	revises  string // id of the decision a new one replaces
-	line     string
-}
-
-// plan decides what each record of a distilled turn does to the graph.
-//
-// Acceptances confirm the decision they name, unless the person states a
-// different decision on its topic in this message (the same decision in
-// other words still confirms it). A decision of the person's that means the
-// same as a current one ("$15/month or $144/year" for "$15/month,
-// $144/year") confirms that one in place, or accepts it if the agent
-// proposed it, instead of adding a node or replacing it. The agent saying a
-// current decision again adds nothing. Anything else is new: it replaces the
-// same speaker's decision on its topic (or, for the person, the agent's
-// proposal), or is added. The agent can't overrule the person, so a
-// different choice of its sits beside theirs as a proposal.
-func plan(home string, s *brain.Space, st *state, d extract.Distilled, candidates []brain.Node) []step {
-	var steps []step
-	confirmed := map[string]bool{}
-	confirm := func(n brain.Node, evidence string) {
-		if confirmed[n.ID] || evidence == "" {
-			return
-		}
-		confirmed[n.ID] = true
-		who := extract.WhoConfirmed
-		if n.Decision.By != brain.ByUser {
-			who = extract.WhoAccepted
-		}
-		steps = append(steps, step{confirm: n.ID, evidence: evidence, line: extract.SummaryLine(n.Decision.Choice, who)})
-	}
-	stated := map[string]string{} // topic → the person's decision in this message
-	for _, x := range d.Decisions {
-		if x.By == brain.ByUser {
-			stated[strings.ToLower(strings.TrimSpace(x.Topic))] = x.Statement()
-		}
-	}
-	for _, a := range d.Accepted {
-		if a.Proposal < 0 || a.Proposal >= len(candidates) {
-			continue
-		}
-		p := candidates[a.Proposal]
-		topic, _, _ := strings.Cut(p.Decision.Choice, ":")
-		if x, ok := stated[strings.ToLower(strings.TrimSpace(topic))]; ok && !extract.SameDecision(x, p.Decision.Choice) {
-			continue
-		}
-		confirm(p, a.Evidence)
-	}
-	var added []string // statements this turn adds
-	for _, x := range d.Decisions {
-		statement := x.Statement()
-		repeat := false
-		for _, c := range candidates {
-			if extract.SameDecision(c.Decision.Choice, statement) {
-				if x.By == brain.ByUser {
-					confirm(c, x.Evidence)
-				}
-				repeat = true
-				break
-			}
-		}
-		for _, a := range added {
-			repeat = repeat || extract.SameDecision(a, statement)
-		}
-		if repeat {
-			continue // already recorded: not a new decision
-		}
-		c := brain.Choice{Choice: statement, Why: x.Why, Rejected: x.Rejected, By: x.By, Evidence: x.Evidence}
-		prev := sameTopic(home, s, st.Graph, st.Key, x.Topic, x.By)
-		if prev == nil && x.By == brain.ByUser {
-			prev = sameTopic(home, s, st.Graph, st.Key, x.Topic, brain.ByAgent)
-		}
-		who := extract.WhoProposed
-		if x.By == brain.ByUser {
-			who = extract.WhoDecided
-			if prev != nil {
-				who = extract.WhoChanged
-			}
-		}
-		next := step{node: brain.Node{Kind: brain.Decision, Title: statement, Decision: &c}, line: extract.SummaryLine(statement, who)}
-		if prev != nil {
-			next.revises = prev.ID
-		}
-		steps = append(steps, next)
-		added = append(added, statement)
-	}
-	return steps
 }
 
 // stopped sorts a write error: the session is behind or its graph is gone
@@ -387,59 +198,17 @@ func stopped(err error) (bool, error) {
 	return false, err
 }
 
-// currentDecisions are the current decisions on the chat's path, the
-// person's and the agent's: the person may accept or keep any of them in
-// their next message.
-func currentDecisions(home string, s *brain.Space, gid, key string) ([]brain.Node, error) {
-	path, err := chatPath(home, s, gid, key)
-	if err != nil {
-		return nil, err
-	}
-	return brain.CurrentDecisions(path), nil
-}
-
-// sameTopic is the latest current decision made by by on the chat's path
-// about topic, if any.
-func sameTopic(home string, s *brain.Space, gid, key, topic, by string) *brain.Node {
-	if topic == "" {
-		return nil
-	}
-	path, err := chatPath(home, s, gid, key)
-	if err != nil {
-		return nil
-	}
-	cur := brain.CurrentDecisions(path)
-	for i := len(cur) - 1; i >= 0; i-- {
-		if t, _, ok := strings.Cut(cur[i].Decision.Choice, ":"); ok && strings.EqualFold(strings.TrimSpace(t), topic) && cur[i].Decision.By == by {
-			return &cur[i]
-		}
-	}
-	return nil
-}
-
-func chatPath(home string, s *brain.Space, gid, key string) ([]brain.Node, error) {
-	_, _, c, err := brain.FindKey(home, key)
-	if err != nil {
-		return nil, err
-	}
-	if c.Tip == "" {
-		return nil, nil
-	}
-	return s.Path(gid, c.Tip)
-}
-
-// plain is the checkpoint without a model: the prompt as the heading and the
-// reply's opening as the summary.
-func plain(t Turn) extract.Distilled {
-	para := strings.TrimSpace(t.Reply)
+// opening is a reply's first paragraph, on one line.
+func opening(reply string) string {
+	para := strings.TrimSpace(reply)
 	if i := strings.Index(para, "\n\n"); i > 0 {
 		para = para[:i]
 	}
-	return extract.Distilled{Title: title(t.Prompt), Summary: oneLine(para, 500)}
+	return oneLine(para, 500)
 }
 
 // start makes the session's graph and key.
-func start(home string, st *state, graphName, prompt string) (*brain.Space, error) {
+func start(home string, st *state, prompt string) (*brain.Space, error) {
 	name := SpaceName(st.Cwd)
 	s, err := brain.FindSpace(home, name)
 	if err != nil {
@@ -447,10 +216,7 @@ func start(home string, st *state, graphName, prompt string) (*brain.Space, erro
 			return nil, err
 		}
 	}
-	base := strings.TrimSpace(graphName)
-	if base == "" {
-		base = title(prompt)
-	}
+	base := title(prompt)
 	var g brain.Graph
 	for i := 1; ; i++ {
 		name := base
@@ -528,6 +294,9 @@ func skipPrompt(text string) bool {
 }
 
 func title(prompt string) string {
+	if strings.Contains(prompt, "# Context from alog") {
+		return "Continued from alog" // a new chat's seed: the context, not a question
+	}
 	for _, line := range strings.Split(prompt, "\n") {
 		if t := strings.Join(strings.Fields(line), " "); t != "" {
 			return truncate(t, maxTitle)

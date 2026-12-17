@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"alog/internal/config"
 	"alog/internal/engine"
 	"alog/internal/event"
 )
@@ -41,10 +40,6 @@ func TestJavaScript(t *testing.T) {
 	write("a\nb\nc\n")
 	eng, err := engine.Init(proj)
 	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := `{"extract":{"provider":"` + config.ProviderOff + `"}}`
-	if err := os.WriteFile(filepath.Join(eng.Store.Dir(), config.FileName), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	send := func(kind event.Kind, payload any) {
