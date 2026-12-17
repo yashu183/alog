@@ -248,7 +248,7 @@ func saveTurn(ctx context.Context, home string, st *state, t Turn, distill Disti
 		}
 		d.Summary = strings.Join(lines, " ")
 	}
-	idea, err := s.AddAs(st.Graph, st.Key, brain.Node{Kind: brain.Idea, Title: d.Title, Summary: d.Summary, Questions: d.Questions, Source: source})
+	idea, err := s.AddAs(st.Graph, st.Key, brain.Node{Kind: brain.Idea, Title: d.Title, Summary: d.Summary, Questions: d.Questions, Source: source, Surface: brain.EnvSurface()})
 	if err != nil {
 		return stopped(err)
 	}
@@ -265,13 +265,13 @@ func saveTurn(ctx context.Context, home string, st *state, t Turn, distill Disti
 				err = nil
 			}
 		case x.revises != "":
-			x.node.Source = source
+			x.node.Source, x.node.Surface = source, brain.EnvSurface()
 			_, _, err = s.DecideAs(st.Graph, st.Key, x.node, x.revises)
 		default:
 			// Not DecideAs: its repeat check goes by shared words, and would
 			// take "Config format: TOML" for "Config format: YAML". plan has
 			// already told repeats apart.
-			x.node.Source = source
+			x.node.Source, x.node.Surface = source, brain.EnvSurface()
 			_, err = s.AddAs(st.Graph, st.Key, x.node)
 		}
 		if err != nil {

@@ -99,6 +99,10 @@ type Node struct {
 	Questions []string `json:"questions,omitempty"`
 	// Source says what created the node ("claude-desktop", "cli", …).
 	Source string `json:"source,omitempty"`
+	// Surface is where in Claude Code the node was made: "terminal" or
+	// "code-tab" (Claude Desktop's Code tab). Empty for everything else,
+	// and for nodes saved before it was recorded.
+	Surface string `json:"surface,omitempty"`
 	// Fingerprint is the fingerprint of the context the node was created from.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// CopiedFrom names where a copied node came from ("<graph name>").
@@ -1147,4 +1151,24 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// Surfaces, from where Claude Code was started.
+const (
+	SurfaceTerminal = "terminal"
+	SurfaceCodeTab  = "code-tab"
+)
+
+// EnvSurface is the surface of the Claude Code process alog runs under,
+// from the CLAUDE_CODE_ENTRYPOINT it sets: "cli" is the terminal, any other
+// value Claude Desktop's Code tab. Empty outside Claude Code.
+func EnvSurface() string {
+	switch e := os.Getenv("CLAUDE_CODE_ENTRYPOINT"); e {
+	case "":
+		return ""
+	case "cli":
+		return SurfaceTerminal
+	default:
+		return SurfaceCodeTab
+	}
 }

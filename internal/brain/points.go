@@ -77,6 +77,7 @@ type PointDelta struct {
 	Title   string
 	Summary string
 	Source  string
+	Surface string
 
 	Add    []PointDecision  // new decisions (no id: alog gives one)
 	Modify []DecisionChange // changes to current decisions, by id
@@ -364,7 +365,7 @@ func (s *Space) SavePoint(gid, key string, delta PointDelta) (PointResult, error
 
 	n := merged
 	n.Kind, n.Schema = Point, PointSchema
-	n.Source = delta.Source
+	n.Source, n.Surface = delta.Source, delta.Surface
 	n.Title = delta.Title
 	n.Summary = delta.Summary
 	placement := PlaceFirst
@@ -456,7 +457,7 @@ func (s *Space) saveAside(gid, tip string, d PointDelta) (PointResult, error) {
 	if len(d.Add)+len(d.Modify)+len(d.Remove)+len(d.AddQuestions)+len(d.ModifyQuestions)+len(d.ResolveQuestions)+len(d.Options) > 0 || d.Pick != "" {
 		return PointResult{}, invalid("an aside holds no decisions or questions: send it alone, with a title and a summary, and save decisions in a checkpoint of their own")
 	}
-	n := Node{Kind: Aside, Parent: tip, Title: d.Title, Summary: d.Summary, Source: d.Source}
+	n := Node{Kind: Aside, Parent: tip, Title: d.Title, Summary: d.Summary, Source: d.Source, Surface: d.Surface}
 	if strings.TrimSpace(n.Summary) == "" {
 		return PointResult{}, invalid("an aside needs a summary of what was talked about")
 	}
@@ -514,7 +515,7 @@ func (s *Space) saveOptions(gid string, cur *Node, d PointDelta, intent string) 
 			return PointResult{}, invalid("option %d %q changes nothing", i+1, o.Title)
 		}
 		n.Kind, n.Schema, n.Option = Point, PointSchema, true
-		n.Parent, n.Title, n.Summary, n.Source = cur.ID, o.Title, o.Summary, d.Source
+		n.Parent, n.Title, n.Summary, n.Source, n.Surface = cur.ID, o.Title, o.Summary, d.Source, d.Surface
 		if err := clean(&n); err != nil {
 			return PointResult{}, invalid("option %d: %v", i+1, err)
 		}

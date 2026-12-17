@@ -333,3 +333,25 @@ func TestChangeKind(t *testing.T) {
 		t.Fatalf("user's own decision edited: %q", k)
 	}
 }
+
+func TestSurfaces(t *testing.T) {
+	n := func(source, surface string) brain.Node { return brain.Node{Source: source, Surface: surface} }
+	cases := []struct {
+		name  string
+		nodes []brain.Node
+		code  bool
+		want  string
+	}{
+		{"desktop chat", []brain.Node{n("local-agent-mode-alog", "")}, false, "desktop-chat"},
+		{"old claude code counts as the terminal", []brain.Node{n("claude-code", "")}, true, "terminal"},
+		{"code tab", []brain.Node{n("claude-code", "code-tab")}, true, "code-tab"},
+		{"both claude code surfaces", []brain.Node{n("claude-code", "terminal"), n("claude-code", "code-tab")}, true, "code-tab,terminal"},
+		{"web nodes say nothing: a folder space is the terminal", []brain.Node{n("web", "")}, true, "terminal"},
+		{"empty ideas space is a chat's", nil, false, "desktop-chat"},
+	}
+	for _, c := range cases {
+		if got := strings.Join(surfacesOf(c.nodes, c.code), ","); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}

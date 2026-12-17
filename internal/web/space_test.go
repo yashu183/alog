@@ -104,7 +104,7 @@ func TestAppPathsServeThePage(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 		return rec.Code, rec.Body.String()
 	}
-	for _, p := range []string{"/", "/g", "/g/chats/g7e13f410", "/g/chats/g7e13f410/n1234abcd", "/s/abc", "/q/pricing", "/why/app.go%3A2"} {
+	for _, p := range []string{"/", "/memory", "/memory/chats/g7e13f410", "/timeline", "/g", "/g/chats/g7e13f410", "/g/chats/g7e13f410/n1234abcd", "/s/abc", "/q/pricing", "/why/app.go%3A2"} {
 		if code, body := get(p); code != 200 || !strings.Contains(body, `<script src="/app.js"`) {
 			t.Errorf("%s: %d %.80q", p, code, body)
 		}
@@ -114,5 +114,21 @@ func TestAppPathsServeThePage(t *testing.T) {
 	}
 	if code, _ := get("/nope.txt"); code != 404 {
 		t.Errorf("/nope.txt: %d", code)
+	}
+}
+
+func TestTimelineProjects(t *testing.T) {
+	s, h, host := graphServer(t)
+	_ = s
+	rec, body := get(t, h, host, "/api/projects")
+	if rec.Code != 200 || body["projects"] == nil {
+		t.Fatalf("projects: %d %v", rec.Code, body)
+	}
+	// ?p= only names a project alog knows: never any other path.
+	if rec, _ := get(t, h, host, "/api/log?p=%2Fetc"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown project: %d", rec.Code)
+	}
+	if rec, _ := get(t, h, host, "/timeline"); rec.Code != 200 {
+		t.Errorf("/timeline: %d", rec.Code)
 	}
 }

@@ -189,6 +189,18 @@ function turnMarkdown(t, patch) {
   return out.join("\n").trimEnd() + "\n";
 }
 
+// tlp is the project the Timeline shows: its root, from the page's ?p=,
+// or "" for this server's own. withP carries it on timeline links and calls.
+// tsn is the session the turn list is narrowed to ("" for all of them).
+let tlp = "", tlpLoaded = null, tsn = "";
+function withP(path) {
+  const q = new URLSearchParams();
+  if (tlp) q.set("p", tlp);
+  if (tsn && !path.startsWith("/api/")) q.set("sn", tsn);
+  const qs = q.toString();
+  return qs ? `${path}${path.includes("?") ? "&" : "?"}${qs}` : path;
+}
+
 async function api(path) {
   const r = await fetch(path, { headers: { Accept: "application/json" } });
   const data = await r.json().catch(() => ({ error: r.statusText }));
@@ -235,7 +247,7 @@ function itemRow(it, extra) {
   const logged = dec.filter((d) => !d.source).length, inferred = dec.length - logged;
   const prompt = n.kind === "turn" ? firstLine(n.prompt) : "";
   const files = (it.files || []).length;
-  return el("a", { class: "item" + (it.hash === selected ? " sel" : ""), href: `/s/${it.hash}`, "data-hash": it.hash },
+  return el("a", { class: "item" + (it.hash === selected ? " sel" : ""), href: withP(`/s/${it.hash}`), "data-hash": it.hash },
     el("div", { class: "top" },
       el("span", { class: "icon " + (n.kind || "") }, ICON[n.kind] || "·"),
       el("span", { class: "n" }, title(n)),
@@ -252,14 +264,15 @@ function itemRow(it, extra) {
 }
 
 function renderTimeline() {
-  timeline.replaceChildren();
-  if (!items.length) { timeline.append(el("div", { class: "empty" }, "Nothing recorded yet.")); return; }
+  timeline.replaceChildren(tlCrumb());
+  const list = tsn ? items.filter((it) => (it.record || {}).session === tsn) : items;
+  if (!list.length) { timeline.append(el("div", { class: "empty" }, "Nothing recorded yet.")); return; }
   let day = "", session = "";
-  for (const it of items) {
+  for (const it of list) {
     const d = dayFmt.format(new Date(it.date));
     if (d !== day) { day = d; session = ""; timeline.append(el("div", { class: "day" }, d)); }
     const n = it.record || {};
-    if (n.kind === "turn" && n.session !== session) {
+    if (n.kind === "turn" && n.session !== session && !tsn) {
       session = n.session;
       timeline.append(el("div", { class: "session" }, `${n.agent} · ${short(n.session, 12)}`));
     }
@@ -268,7 +281,7 @@ function renderTimeline() {
 }
 
 function renderHits(data, q) {
-  timeline.replaceChildren(el("div", { class: "day" }, `${plural(data.hits.length, "match", "matches")} for “${q}”`));
+  timeline.replaceChildren(tlCrumb(), el("div", { class: "day" }, `${plural(data.hits.length, "match", "matches")} for “${q}”`));
   if (!data.hits.length) { timeline.append(el("div", { class: "empty" }, "No matches. Words must all appear; quote a phrase.")); return; }
   for (const h of data.hits) {
     const snips = (h.matches || []).slice(0, 4).map((m) =>
@@ -370,7 +383,7 @@ async function showSnapshot(ref) {
   selected = ref; markSelected();
   detail.replaceChildren(el("div", { class: "muted" }, "Loading…"));
   let data;
-  try { data = await api(`/api/show/${encodeURIComponent(ref)}`); }
+  try { data = await api(withP(`/api/show/${encodeURIComponent(ref)}`)); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
   const t = data.turn, n = t.record || {}, e = t.snapshot;
   selected = e.hash; markSelected();
@@ -409,14 +422,14 @@ async function showSnapshot(ref) {
         el("tr", { class: s.error ? "err" : "" },
           el("td", { class: "n" }, s.step), el("td", { class: "tool" }, s.tool),
           el("td", { class: "d" }, s.detail || "", s.error ? ` — ${s.error}` : ""),
-          el("td", { class: "snap" }, s.snapshot ? el("a", { href: `/s/${s.snapshot}`, class: "mono" }, "@" + short(s.snapshot)) : "")))));
+          el("td", { class: "snap" }, s.snapshot ? el("a", { href: withP(`/s/${s.snapshot}`), class: "mono" }, "@" + short(s.snapshot)) : "")))));
     }
   } else if (n.kind === "gap") {
     add(el("p", { class: "muted" }, "Changed between agent turns: by you, another tool, or an agent alog isn't tracking."));
   } else if (n.kind === "baseline") {
     add(el("p", { class: "muted" }, "The project as it was when alog started tracking it.", n.fork_of ? ` Forked from ${n.fork_of}.` : ""));
   } else if (n.kind === "rewind") {
-    add(el("p", { class: "muted" }, "Files put back as they were at ", el("a", { href: `/s/${n.target}`, class: "mono" }, short(n.target)), "."));
+    add(el("p", { class: "muted" }, "Files put back as they were at ", el("a", { href: withP(`/s/${n.target}`), class: "mono" }, short(n.target)), "."));
   } else if (n.kind === "step") {
     add(el("p", { class: "muted" }, `The files right after step ${n.step} (${n.tool}) of turn ${n.turn}. The diff is against the previous step.`));
   }
@@ -425,7 +438,7 @@ async function showSnapshot(ref) {
   add((e.files || []).length ? filesList(e.files) : el("div", { class: "muted" }, "no file changes"));
   if (data.patch) {
     section("Diff", "", () => data.patch.trimEnd() + "\n",
-      el("a", { class: "copy dl", href: `/api/patch/${e.hash}`, download: `alog-${short(e.hash)}.patch`, title: "Download as a .patch file (git apply)" }, "Download .patch"));
+      el("a", { class: "copy dl", href: withP(`/api/patch/${e.hash}`), download: `alog-${short(e.hash)}.patch`, title: "Download as a .patch file (git apply)" }, "Download .patch"));
     add(...diffView(data.patch));
   }
   detail.replaceChildren(...parts);
@@ -436,7 +449,7 @@ async function showWhy(spec) {
   $("why").value = spec;
   detail.replaceChildren(el("div", { class: "muted" }, "Looking…"));
   let data;
-  try { data = await api(`/api/why?spec=${encodeURIComponent(spec)}`); }
+  try { data = await api(withP(`/api/why?spec=${encodeURIComponent(spec)}`)); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
   const parts = [el("div", { class: "head" }, el("h1", {}, `Why ${spec}`))];
   if (data.history) {
@@ -448,7 +461,7 @@ async function showWhy(spec) {
       parts.push(el("div", { class: "origin" },
         o.uncommitted
           ? el("div", { class: "muted" }, "Changed since the last snapshot: not recorded yet.")
-          : el("div", {}, el("a", { href: `/s/${o.snapshot.hash}` }, `${ICON[n.kind] || ""} ${title(n)}`),
+          : el("div", {}, el("a", { href: withP(`/s/${o.snapshot.hash}`) }, `${ICON[n.kind] || ""} ${title(n)}`),
               el("span", { class: "muted" }, ` · ${fullFmt.format(new Date(o.snapshot.date))}${n.agent ? " · " + n.agent : ""}`)),
         el("div", { class: "lines" }, lines.slice(0, 12).map((l) => el("div", {}, el("span", { class: "ln" }, l.line), l.text))),
         n.kind === "turn" && el("div", {}, el("b", {}, "❯ "), promptTitle(n.prompt) || (firstLine(n.prompt) ? mdLine(firstLine(n.prompt)) : "no prompt captured")),
@@ -479,7 +492,8 @@ function welcome() {
 // ---------- routing and refresh ----------
 
 async function loadLog() {
-  const data = await api("/api/log");
+  const data = await api(withP("/api/log"));
+  tlpLoaded = tlp;
   $("project").textContent = data.name;
   $("project").title = data.project;
   document.title = `alog · ${data.name}`;
@@ -494,10 +508,10 @@ function setTab(name) {
   $("tab-graph").classList.toggle("on", name === "graph");
 }
 
-// go shows the page at path (e.g. /g/chats/g7e13f410), adding it to the
+// go shows the page at path (e.g. /memory/chats/g7e13f410), adding it to the
 // browser's history, or replacing the current entry.
 function go(path, replace) {
-  if (path === location.pathname) { route(); return; }
+  if (path === location.pathname + location.search) { route(); return; }
   history[replace ? "replaceState" : "pushState"](null, "", path);
   route();
 }
@@ -514,22 +528,33 @@ document.addEventListener("click", (ev) => {
   go(href);
 });
 
+let renderedSn = null;
 async function route() {
+  // Older links (/g…, /t) still work: they become /memory… and /timeline.
+  const old = location.pathname.match(/^\/(g|t)(\/.*)?$/);
+  if (old) { history.replaceState(null, "", (old[1] === "g" ? "/memory" : "/timeline") + (old[2] || "") + location.search); }
   const raw = location.pathname;
-  if (raw === "/g" || raw.startsWith("/g/")) { setTab("graph"); return graphRoute(raw); }
-  if (!session.timeline) { go("/g", true); return; }
+  if (raw === "/memory" || raw.startsWith("/memory/")) { setTab("graph"); return graphRoute(raw); }
+  if (raw === "/timeline") { setTab("timeline"); return showProjects(); }
+  tlp = new URLSearchParams(location.search).get("p") || "";
+  tsn = new URLSearchParams(location.search).get("sn") || "";
+  if (!session.timeline && !tlp) { go("/timeline", true); return; }
   setTab("timeline");
+  if (tlpLoaded !== tlp) {
+    try { await loadLog(); timeline.replaceChildren(); }
+    catch (err) { timeline.replaceChildren(tlCrumb(), el("div", { class: "error" }, err.message)); return; }
+  }
   const h = decodeURIComponent(raw);
   if (h.startsWith("/q/")) {
     const q = h.slice(3);
     $("search").value = q;
-    try { renderHits(await api(`/api/search?q=${encodeURIComponent(q)}`), q); }
+    try { renderHits(await api(withP(`/api/search?q=${encodeURIComponent(q)}`)), q); }
     catch (err) { timeline.replaceChildren(el("div", { class: "error" }, err.message)); }
     if (!selected) welcome();
     return;
   }
   if ($("search").value && !h.startsWith("/s/")) $("search").value = "";
-  if (!timeline.querySelector(".item") || !h.startsWith("/s/")) renderTimeline();
+  if (!timeline.querySelector(".item") || !h.startsWith("/s/") || renderedSn !== tsn) { renderTimeline(); renderedSn = tsn; }
   if (h.startsWith("/s/")) return showSnapshot(h.slice(3));
   if (h.startsWith("/why/")) return showWhy(h.slice(5));
   selected = ""; markSelected(); welcome();
@@ -540,24 +565,25 @@ async function refresh() {
     try { await graphRefresh(); $("live").classList.add("on"); } catch { $("live").classList.remove("on"); }
     return;
   }
-  if (!session.timeline) return;
+  if (location.pathname === "/timeline") return;
+  if (!session.timeline && !tlp) return;
   try {
     const before = headSeen;
     await loadLog();
     $("live").classList.add("on");
-    if (headSeen !== before && !location.pathname.startsWith("/q/")) { renderTimeline(); markSelected(); }
+    if (headSeen !== before && location.pathname !== "/timeline" && !location.pathname.startsWith("/q/")) { renderTimeline(); markSelected(); }
   } catch { $("live").classList.remove("on"); }
 }
 
 $("search-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const q = $("search").value.trim();
-  go(q ? `/q/${encodeURIComponent(q)}` : "/");
+  go(withP(q ? `/q/${encodeURIComponent(q)}` : "/"));
 });
 $("why-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const spec = $("why").value.trim();
-  if (spec) go(`/why/${encodeURIComponent(spec)}`);
+  if (spec) go(withP(`/why/${encodeURIComponent(spec)}`));
 });
 document.addEventListener("keydown", (ev) => {
   if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) { if (ev.key === "Escape") ev.target.blur(); return; }
@@ -571,7 +597,7 @@ document.addEventListener("keydown", (ev) => {
   if (next) go(next.getAttribute("href"));
 });
 window.addEventListener("popstate", route);
-// Links from before paths (http://…/#/g/…) still work: they become paths.
+// Links from before paths (http://…/#/g/…) still work: they become paths (and /g… becomes /memory… in route).
 if (location.hash.startsWith("#/")) history.replaceState(null, "", location.hash.slice(1));
 
 // Theme switch: auto → light → dark.
@@ -601,4 +627,106 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   await route();
   setInterval(refresh, 5000);
+});
+
+// ---------- the Timeline browser: where you worked → projects ----------
+
+// tlCrumb is the Timeline's breadcrumb above a project's turns.
+function tlCrumb() {
+  const root = tlp || (session && session.project) || "";
+  const name = root.split("/").pop() || "this project";
+  const proj = `/timeline?in=terminal&p=${encodeURIComponent(root)}`;
+  const sep = () => el("span", { class: "sep" }, "›");
+  return el("div", { class: "mb-top tl-crumb" }, el("div", { class: "mb-crumb" },
+    el("a", { href: "/timeline" }, "Timeline"), sep(), el("a", { href: "/timeline?in=terminal" }, "Terminal"), sep(),
+    tsn ? el("a", { href: proj }, name) : el("b", {}, name),
+    tsn && sep(), tsn && el("b", {}, sessionName(sessionsOf(items).find((x) => x.id === tsn)))));
+}
+
+// sessionsOf groups a project's turns by session, newest session first.
+function sessionsOf(list) {
+  const by = new Map();
+  for (const it of list || []) {
+    const n = it.record || {};
+    if (n.kind !== "turn" || !n.session) continue;
+    let x = by.get(n.session);
+    if (!x) by.set(n.session, x = { id: n.session, agent: n.agent, turns: 0, last: it.date, first: "" });
+    x.turns++;
+    // items run newest first, so the last prompt seen is the session's first.
+    const pr = promptTitle(n.prompt) || firstLine(n.prompt || "");
+    if (pr) x.first = pr;
+  }
+  return [...by.values()];
+}
+function sessionName(x) {
+  if (!x) return "session";
+  return x.first || `${x.agent || "session"} · ${short(x.id, 8)}`;
+}
+
+async function showProjects() {
+  let data;
+  try { data = await api("/api/projects"); }
+  catch (err) { timeline.replaceChildren(el("div", { class: "error" }, err.message)); return; }
+  document.title = "alog · timeline";
+  const q = new URLSearchParams(location.search);
+  const src = SOURCES.find((x) => x.id === q.get("in"));
+  const of = (x) => data.projects.filter((p) => (p.surfaces || []).includes(x.id));
+  const crumb = (label, href) => href ? el("a", { href }, label) : el("b", {}, label);
+  let crumbs, tiles;
+  const proj = src && data.projects.find((p) => p.root === q.get("p"));
+  if (proj) {
+    tlp = proj.current ? "" : proj.root; tsn = "";
+    if (tlpLoaded !== tlp) {
+      try { await loadLog(); }
+      catch (err) { timeline.replaceChildren(el("div", { class: "error" }, err.message)); return; }
+    }
+    crumbs = [crumb("Timeline", "/timeline"), el("span", { class: "sep" }, "›"), crumb(src.name, `/timeline?in=${src.id}`), el("span", { class: "sep" }, "›"), crumb(proj.name)];
+    const all = { href: withP("/"), icon: svgIcon(SVG_TURNS, "mb-gicon"), name: "All turns", meta: plural(proj.turns, "turn", "turns") };
+    tiles = [all, ...sessionsOf(items).map((x) => ({ href: withP("/") + (tlp ? "&" : "?") + "sn=" + encodeURIComponent(x.id),
+      icon: svgIcon(SVG_SESSION, "mb-gicon"), name: sessionName(x),
+      meta: `${plural(x.turns, "turn", "turns")} · ${ago(x.last)}` }))];
+  } else if (!src) {
+    crumbs = [crumb("Timeline")];
+    tiles = SOURCES.map((x) => {
+      const ps = of(x);
+      const chat = x.id === "desktop-chat";
+      return { href: `/timeline?in=${x.id}`, icon: folderIcon(x), name: x.name, dim: chat || !ps.length,
+        meta: chat ? "no turn timeline" : `${plural(ps.length, "project", "projects")} · ${plural(ps.reduce((n, p) => n + p.sessions, 0), "session", "sessions")}` };
+    });
+  } else {
+    crumbs = [crumb("Timeline", "/timeline"), el("span", { class: "sep" }, "›"), crumb(src.name)];
+    tiles = of(src).map((p) => ({ href: `/timeline?in=${src.id}&p=${encodeURIComponent(p.root)}`, icon: folderIcon(null), name: p.name,
+      meta: `${plural(p.sessions, "session", "sessions")} · ${plural(p.turns, "turn", "turns")}${!p.current && p.last ? " · " + ago(p.last) : ""}` }));
+  }
+  const views = el("nav", { class: "tabs mb-views", "aria-label": "Show as" }, ["icons", "list"].map((v) => {
+    const a = el("a", { href: "#", class: v === mbView ? "on" : "", "aria-pressed": String(v === mbView) }, v === "icons" ? "▦ Icons" : "☰ List");
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      mbView = v;
+      try { localStorage.setItem("alog.mview", v); } catch { /* storage off */ }
+      showProjects();
+    });
+    return a;
+  }));
+  const body = tiles.length
+    ? el("div", { class: mbView === "list" ? "mb-list" : "mb-grid" }, tiles.map((it) => el("div", { class: "mb-item" + (it.dim ? " dim" : "") },
+        el(it.href ? "a" : "div", { class: "mb-link", href: it.href, title: it.title || null }, it.icon, el("span", { class: "mb-name" }, it.name), el("span", { class: "mb-meta" }, it.meta)))))
+    : src.id === "desktop-chat"
+      ? el("div", { class: "empty" }, "Desktop chats don't record turns: they save checkpoints. ", el("a", { href: "/memory?in=desktop-chat" }, "See Desktop Chat in Memory"), ".")
+      : el("div", { class: "empty" }, `No timeline from ${src.name} yet.`);
+  timeline.replaceChildren(el("div", { class: "mb" }, el("div", { class: "mb-top" }, el("div", { class: "mb-crumb" }, ...crumbs), el("span", { class: "spacer" }), views), body));
+  selected = "";
+  detail.replaceChildren(el("div", { class: "welcome" },
+    el("h1", {}, "Your agents' history"),
+    el("p", {}, "Every project where alog records turns: pick one to see its sessions and turns, with the prompt, decisions and diff of each."),
+    el("p", {}, "Desktop chats keep checkpoints in Memory, not a turn timeline.")));
+}
+
+// A name cut short with an ellipsis shows in full on hover; one that fits
+// gets no tooltip.
+document.addEventListener("mouseover", (ev) => {
+  const n = ev.target.closest && ev.target.closest(".mb-name, .mb-crumb b");
+  if (!n) return;
+  const cut = n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1;
+  if (cut) n.title = n.textContent; else n.removeAttribute("title");
 });

@@ -11,7 +11,7 @@ const enc = encodeURIComponent;
 const g = { space: "", graph: "", node: "", data: null, seen: "", busy: false, flash: null, keepFlash: false };
 let lastSpaces = { spaces: [] }, lastSpacesSeen = ""; // what the graph list last showed
 
-const graphPath = (space, graph, node) => "/g/" + [space, graph, node].filter(Boolean).map(enc).join("/");
+const graphPath = (space, graph, node) => "/memory/" + [space, graph, node].filter(Boolean).map(enc).join("/");
 const nodeAPI = (id, action) => `/api/node/${enc(g.space)}/${enc(g.graph)}/${enc(id)}${action ? "/" + action : ""}`;
 const graphAPI = (action) => `/api/graph/${enc(g.space)}/${enc(g.graph)}${action ? "/" + action : ""}`;
 const kindIcon = (k) => (KIND[k] || ["·"])[0];
@@ -76,7 +76,7 @@ function button(label, onClick, cls = "") {
 // ---------- routing ----------
 
 async function graphRoute(raw) {
-  const parts = raw.split("/").slice(2).map(decodeURIComponent); // "/g/space/graph/node"
+  const parts = raw.split("/").slice(2).map(decodeURIComponent); // "/memory/space/graph/node"
   const [space = "", graph = "", node = ""] = parts;
   const moved = space !== g.space || graph !== g.graph;
   if (moved) { g.data = null; g.seen = ""; }
@@ -137,7 +137,67 @@ async function reload(hash) {
 // ---------- spaces ----------
 
 function backLink() {
-  return el("a", { class: "gback", href: "/g" }, "← All memory");
+  return el("a", { class: "gback", href: "/memory" }, "← All memory");
+}
+
+// ---------- the Memory browser: where you worked → spaces → graphs ----------
+
+// SOURCES are the browser's three folders, by where a graph was made.
+const SOURCES = [
+  { id: "desktop-chat", name: "Desktop Chat", icon: "chat" },
+  { id: "code-tab", name: "Code tab", icon: "tab" },
+  { id: "terminal", name: "Terminal", icon: "term" },
+];
+// The icons are built element by element (graph.js never parses HTML):
+// each is [tag, attributes, ...children].
+const SVG_FOLDER = ["svg", { class: "mb-fold", viewBox: "0 0 64 52" },
+  ["path", { class: "back", d: "M4 10a5 5 0 0 1 5-5h14l6 6h26a5 5 0 0 1 5 5v4H4z" }],
+  ["path", { class: "front", d: "M2 19a4 4 0 0 1 4-4h52a4 4 0 0 1 4 4l-2 26a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z" }]];
+const SVG_SRC = {
+  chat: ["svg", { viewBox: "0 0 24 24" }, ["path", { d: "M8 8V4h13v10h-5" }], ["path", { d: "M3 8h12v9H8l-4 3v-3H3z" }]],
+  tab: ["svg", { viewBox: "0 0 24 24" }, ["rect", { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ["path", { d: "M3 9h18M10 12l-2.5 2.5 2.5 2.5M14 12l2.5 2.5-2.5 2.5" }]],
+  term: ["svg", { viewBox: "0 0 24 24" }, ["rect", { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ["path", { d: "M7 10l3 3-3 3M12 16h5" }]],
+};
+const SVG_GRAPH = ["svg", { class: "mb-graph", viewBox: "0 0 64 52" },
+  ["rect", { class: "card", x: 2, y: 2, width: 60, height: 48, rx: 8 }],
+  ["path", { class: "ln", d: "M32 16v6" }], ["path", { class: "ln", d: "M32 30c0 4 12 3 12 6" }], ["path", { class: "ln off", d: "M32 30c0 4-12 3-12 6" }],
+  ["circle", { cx: 32, cy: 12, r: 4 }], ["circle", { cx: 32, cy: 26, r: 4 }], ["circle", { cx: 44, cy: 40, r: 4 }], ["circle", { class: "off", cx: 20, cy: 40, r: 4 }]];
+// A chat (a Claude Code session): two speech bubbles.
+const SVG_SESSION = ["svg", { class: "mb-chat", viewBox: "0 0 52 44" },
+  ["path", { class: "b1", d: "M14 4h30a5 5 0 0 1 5 5v14a5 5 0 0 1-5 5h-2v6l-7-6H14a5 5 0 0 1-5-5V9a5 5 0 0 1 5-5z" }],
+  ["path", { class: "b2", d: "M7 14h28a5 5 0 0 1 5 5v13a5 5 0 0 1-5 5H17l-8 6v-6H7a5 5 0 0 1-5-5V19a5 5 0 0 1 5-5z" }],
+  ["path", { class: "tx", d: "M10 23h19M10 29h12" }]];
+// Every turn of the project: the same card, stacked.
+const SVG_TURNS = ["svg", { class: "mb-graph", viewBox: "0 0 64 52" },
+  ["rect", { class: "card off", x: 8, y: 2, width: 54, height: 42, rx: 8 }],
+  ["rect", { class: "card", x: 2, y: 8, width: 54, height: 42, rx: 8 }],
+  ["circle", { cx: 14, cy: 20, r: 3 }], ["path", { class: "ln", d: "M22 20h22" }],
+  ["circle", { cx: 14, cy: 29, r: 3 }], ["path", { class: "ln", d: "M22 29h16" }],
+  ["circle", { cx: 14, cy: 38, r: 3 }], ["path", { class: "ln", d: "M22 38h20" }]];
+function svgBuild([tag, attrs, ...kids]) {
+  const x = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) x.setAttribute(k, v);
+  if (tag === "svg") x.setAttribute("aria-hidden", "true");
+  for (const k of kids) x.append(svgBuild(k));
+  return x;
+}
+function svgIcon(spec, cls) {
+  return el("span", { class: cls }, svgBuild(spec));
+}
+function folderIcon(src) {
+  return el("span", { class: "mb-ficon" }, svgIcon(SVG_FOLDER, "mb-fwrap"), src && svgIcon(SVG_SRC[src.icon], "mb-badge"));
+}
+
+// mbView is how the browser lists things: "icons" or "list". Remembered.
+let mbView = (() => { try { return localStorage.getItem("alog.mview") || "icons"; } catch { return "icons"; } })();
+
+function ago(t) {
+  const s = (Date.now() - new Date(t)) / 1000;
+  if (!(s >= 0) || s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
+  return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 async function showSpaces(quiet) {
@@ -145,28 +205,58 @@ async function showSpaces(quiet) {
   try { data = await api("/api/spaces"); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); return; }
   document.title = "alog · memory";
-  const seen = JSON.stringify(data);
+  const seen = JSON.stringify(data) + location.search;
   if (quiet && seen === lastSpacesSeen) return; // nothing changed: keep an open menu open
   lastSpaces = data; lastSpacesSeen = seen;
-  const rows = [];
-  for (const sp of data.spaces) {
-    rows.push(el("div", { class: "day gspace" }, sp.name, el("span", { class: "muted" }, sp.kind === "repo" ? " · this repo" : ""),
-      el("a", { class: "gadd", href: "#", title: `New graph in ${sp.name}`, "data-space": sp.ref }, "+ graph"), spaceMenu(sp)));
-    if (!sp.graphs.length) rows.push(el("div", { class: "empty small" }, "No graphs yet."));
-    for (const gr of sp.graphs) {
-      rows.push(el("div", { class: "grow" },
-        el("a", { class: "item", href: graphPath(sp.ref, gr.id) },
-          el("div", { class: "top" }, el("span", { class: "icon" }, "◇"), el("span", { class: "n" }, gr.name),
-            el("span", { class: "time" }, plural(gr.nodes, "node", "nodes"))),
-          gr.branch && el("div", { class: "prompt" }, `follows git branch ${gr.branch}`)),
-        graphMenu(sp, gr)));
-    }
+  const q = new URLSearchParams(location.search);
+  const src = SOURCES.find((x) => x.id === q.get("in"));
+  const sp = src && data.spaces.find((x) => x.ref === q.get("s"));
+  const inSrc = (x) => (x.surfaces || []).includes(src.id);
+  const crumb = (label, href) => href ? el("a", { href }, label) : el("b", {}, label);
+  const sep = () => el("span", { class: "sep" }, "›");
+
+  let crumbs, items, add;
+  if (!src) {
+    crumbs = [crumb("Memory")];
+    add = button("+ new space", () => newSpaceForm());
+    items = SOURCES.map((x) => {
+      const spaces = data.spaces.filter((s) => (s.surfaces || []).includes(x.id));
+      const graphs = spaces.reduce((n, s) => n + s.graphs.filter((gr) => (gr.surfaces || []).includes(x.id)).length, 0);
+      return { href: `/memory?in=${x.id}`, icon: folderIcon(x), name: x.name, meta: `${plural(spaces.length, "space", "spaces")} · ${plural(graphs, "graph", "graphs")}`, dim: !spaces.length };
+    });
+  } else if (!sp) {
+    crumbs = [crumb("Memory", "/memory"), sep(), crumb(src.name)];
+    add = button("+ new space", () => newSpaceForm());
+    items = data.spaces.filter(inSrc).map((s) => {
+      const n = s.graphs.filter(inSrc).length;
+      return { href: `/memory?in=${src.id}&s=${enc(s.ref)}`, icon: folderIcon(null), name: s.name,
+        meta: s.kind === "repo" ? "code history · this repo" : plural(n, "graph", "graphs"), title: s.folder || "", menu: spaceMenu(s) };
+    });
+  } else {
+    crumbs = [crumb("Memory", "/memory"), sep(), crumb(src.name, `/memory?in=${src.id}`), sep(), crumb(sp.name)];
+    add = button("+ new graph", () => newGraphForm(sp.ref));
+    items = sp.graphs.filter(inSrc).map((gr) => ({ href: graphPath(sp.ref, gr.id), icon: svgIcon(SVG_GRAPH, "mb-gicon"), name: gr.name,
+      meta: `${plural(gr.nodes, "node", "nodes")} · ${ago(gr.updated)}`, title: gr.branch ? `follows git branch ${gr.branch}` : "", menu: graphMenu(sp, gr) }));
   }
-  if (!data.spaces.length) rows.push(el("div", { class: "empty" }, "No memory yet."));
-  timeline.replaceChildren(...rows);
-  for (const a of timeline.querySelectorAll(".gadd")) {
-    a.addEventListener("click", (ev) => { ev.preventDefault(); newGraphForm(a.dataset.space); });
-  }
+
+  const views = el("nav", { class: "tabs mb-views", "aria-label": "Show as" }, ["icons", "list"].map((v) => {
+    const a = el("a", { href: "#", class: v === mbView ? "on" : "", "aria-pressed": String(v === mbView) }, v === "icons" ? "▦ Icons" : "☰ List");
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      if (v === mbView) return;
+      mbView = v;
+      try { localStorage.setItem("alog.mview", v); } catch { /* storage off */ }
+      lastSpacesSeen = "";
+      showSpaces(true);
+    });
+    return a;
+  }));
+  const body = items.length
+    ? el("div", { class: mbView === "list" ? "mb-list" : "mb-grid" }, items.map((it) => el("div", { class: "mb-item" + (it.dim ? " dim" : "") },
+        el("a", { class: "mb-link", href: it.href, title: it.title || null }, it.icon, el("span", { class: "mb-name" }, it.name), el("span", { class: "mb-meta" }, it.meta)),
+        it.menu)))
+    : el("div", { class: "empty" }, src ? (sp ? "No graphs here yet." : `Nothing from ${src.name} yet.`) : "No memory yet.");
+  timeline.replaceChildren(el("div", { class: "mb" }, el("div", { class: "mb-top" }, el("div", { class: "mb-crumb" }, ...crumbs), el("span", { class: "spacer" }), add, views), body));
   if (!quiet) spacesWelcome(data);
 }
 
@@ -765,8 +855,8 @@ function forgetGraph(t) {
     try {
       await post(`/api/graph/${enc(t.space)}/${enc(t.graph)}/forget`, { name: input.value });
       g.busy = false;
-      if (location.pathname === "/g") { g.flash = null; await showSpaces(); showFlash({ ok: `Forgot the graph “${name}”.` }); }
-      else { g.flash = { ok: `Forgot the graph “${name}”.` }; g.keepFlash = true; go("/g"); }
+      if (location.pathname === "/memory") { g.flash = null; await showSpaces(); showFlash({ ok: `Forgot the graph “${name}”.` }); }
+      else { g.flash = { ok: `Forgot the graph “${name}”.` }; g.keepFlash = true; go("/memory"); }
     } catch (e) { err.hidden = false; err.textContent = e.message; go.disabled = false; }
   });
   detail.replaceChildren(f);

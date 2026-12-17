@@ -298,7 +298,7 @@ func (t tools) checkpoint(args json.RawMessage, client string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	n, err := s.AddAs(g.ID, a.Key, brain.Node{Kind: brain.Idea, Title: a.Title, Summary: a.Summary, Questions: a.OpenQuestions, Source: source(client)})
+	n, err := s.AddAs(g.ID, a.Key, brain.Node{Kind: brain.Idea, Title: a.Title, Summary: a.Summary, Questions: a.OpenQuestions, Source: source(client), Surface: surface(client)})
 	if err != nil {
 		return "", behind(err)
 	}
@@ -321,7 +321,7 @@ func (t tools) decide(args json.RawMessage, client string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	n, added, err := s.DecideAs(g.ID, a.Key, brain.Node{Title: a.Title, Decision: &brain.Choice{Choice: a.Decision, Rejected: a.Rejected, Why: a.Why}, Source: source(client)}, strings.TrimSpace(a.Revises))
+	n, added, err := s.DecideAs(g.ID, a.Key, brain.Node{Title: a.Title, Decision: &brain.Choice{Choice: a.Decision, Rejected: a.Rejected, Why: a.Why}, Source: source(client), Surface: surface(client)}, strings.TrimSpace(a.Revises))
 	if err != nil {
 		return "", behind(err)
 	}
@@ -414,6 +414,15 @@ func source(client string) string {
 		return "mcp"
 	}
 	return client
+}
+
+// surface is where in Claude Code a node is made, for Claude Code's
+// clients only.
+func surface(client string) string {
+	if !IsClaudeCode(client) {
+		return ""
+	}
+	return brain.EnvSurface()
 }
 
 func plural(n int, one, many string) string {

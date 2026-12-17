@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"alog/internal/brain"
 	"alog/internal/capture"
@@ -48,11 +49,65 @@ type spaceInfo struct {
 	Name   string      `json:"name"`
 	Kind   string      `json:"kind"`
 	Graphs []graphInfo `json:"graphs"`
+	// Folder is the Claude Code folder the space belongs to, if any.
+	Folder string `json:"folder,omitempty"`
+	// Surfaces are where the space's graphs were made: "desktop-chat",
+	// "code-tab" or "terminal" (see surfacesOf).
+	Surfaces []string `json:"surfaces"`
 }
 
 type graphInfo struct {
 	brain.Graph
-	Nodes int `json:"nodes"`
+	Nodes    int       `json:"nodes"`
+	Updated  time.Time `json:"updated"` // the newest node, or the graph's creation
+	Surfaces []string  `json:"surfaces"`
+}
+
+// Where a graph was made, for the Memory browser's three folders.
+const (
+	surfaceChat = "desktop-chat"
+	surfaceTab  = brain.SurfaceCodeTab
+	surfaceTerm = brain.SurfaceTerminal
+)
+
+// nodeSurface is where a node was made. Nodes from Claude Code saved before
+// alog recorded the surface count as the terminal. Nodes alog wrote itself
+// (the web view, the CLI, the local model) say nothing.
+func nodeSurface(n brain.Node) string {
+	switch {
+	case n.Surface != "":
+		return n.Surface
+	case strings.HasPrefix(n.Source, "claude-code"):
+		return surfaceTerm
+	case n.Source == "" || n.Source == "web" || n.Source == "cli" || strings.HasPrefix(n.Source, "model:"):
+		return ""
+	}
+	return surfaceChat
+}
+
+// surfacesOf lists the surfaces of a graph's nodes, in the browser's order.
+// A graph with none is a Claude Code folder's (or this repo's) when its
+// space is one, and a chat's otherwise.
+func surfacesOf(nodes []brain.Node, code bool) []string {
+	seen := map[string]bool{}
+	for _, n := range nodes {
+		if s := nodeSurface(n); s != "" {
+			seen[s] = true
+		}
+	}
+	if len(seen) == 0 {
+		if code {
+			return []string{surfaceTerm}
+		}
+		return []string{surfaceChat}
+	}
+	out := []string{}
+	for _, s := range []string{surfaceChat, surfaceTab, surfaceTerm} {
+		if seen[s] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // space opens the space a URL names. create makes the project's space on
@@ -101,12 +156,32 @@ func (s *Server) node(r *http.Request) (*brain.Space, brain.Graph, brain.Node, e
 	return sp, g, n, err
 }
 
-func describe(ref string, sp *brain.Space) spaceInfo {
-	info := spaceInfo{Ref: ref, Name: sp.Info.Name, Kind: sp.Info.Kind, Graphs: []graphInfo{}}
+func describe(ref string, sp *brain.Space, folder string) spaceInfo {
+	info := spaceInfo{Ref: ref, Name: sp.Info.Name, Kind: sp.Info.Kind, Graphs: []graphInfo{}, Folder: folder}
+	code := folder != "" || sp.Info.Kind == "repo"
+	seen := map[string]bool{}
 	gs, _ := sp.Graphs()
 	for _, g := range gs {
 		nodes, _ := sp.Nodes(g.ID)
-		info.Graphs = append(info.Graphs, graphInfo{Graph: g, Nodes: len(nodes)})
+		gi := graphInfo{Graph: g, Nodes: len(nodes), Updated: g.Created, Surfaces: surfacesOf(nodes, code)}
+		for _, n := range nodes {
+			if n.Created.After(gi.Updated) {
+				gi.Updated = n.Created
+			}
+		}
+		for _, s := range gi.Surfaces {
+			seen[s] = true
+		}
+		info.Graphs = append(info.Graphs, gi)
+	}
+	if len(seen) == 0 {
+		info.Surfaces = surfacesOf(nil, code)
+	} else {
+		for _, s := range []string{surfaceChat, surfaceTab, surfaceTerm} {
+			if seen[s] {
+				info.Surfaces = append(info.Surfaces, s)
+			}
+		}
 	}
 	return info
 }
@@ -115,7 +190,7 @@ func (s *Server) apiSpaces(w http.ResponseWriter, r *http.Request) {
 	out := []spaceInfo{}
 	if s.Eng != nil {
 		if sp, err := s.space(repoRef, false); err == nil {
-			out = append(out, describe(repoRef, sp))
+			out = append(out, describe(repoRef, sp, ""))
 		}
 	}
 	if s.Home != "" {
@@ -124,8 +199,9 @@ func (s *Server) apiSpaces(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, http.StatusInternalServerError)
 			return
 		}
+		folders := capture.FolderSpaces(s.Home)
 		for _, sp := range spaces {
-			out = append(out, describe(filepath.Base(sp.Dir), sp))
+			out = append(out, describe(filepath.Base(sp.Dir), sp, folders[sp.Dir]))
 		}
 	}
 	reply(w, map[string]any{"spaces": out, "project": s.Eng != nil})
@@ -311,7 +387,7 @@ func (s *Server) apiNewSpace(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	reply(w, describe(filepath.Base(sp.Dir), sp))
+	reply(w, describe(filepath.Base(sp.Dir), sp, ""))
 }
 
 func (s *Server) apiNewGraph(w http.ResponseWriter, r *http.Request) {

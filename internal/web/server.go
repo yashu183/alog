@@ -22,9 +22,11 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
+	"alog/internal/capture"
 	"alog/internal/engine"
 	"alog/internal/history"
 	"alog/internal/index"
@@ -72,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	files, _ := fs.Sub(static, "static")
 	mux.Handle("GET /", pages(files))
 	mux.HandleFunc("GET /api/log", s.apiLog)
+	mux.HandleFunc("GET /api/projects", s.apiProjects)
 	mux.HandleFunc("GET /api/show/{ref}", s.apiShow)
 	mux.HandleFunc("GET /api/patch/{ref}", s.apiPatch)
 	mux.HandleFunc("GET /api/search", s.apiSearch)
@@ -136,52 +139,118 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
 	reply(w, out)
 }
 
-// noProject answers timeline requests when no project is open.
-func (s *Server) noProject(w http.ResponseWriter) bool {
-	if s.Eng == nil {
-		fail(w, errors.New("alog web was started outside a project, so there's no timeline: only memory graphs"), http.StatusNotFound)
-		return true
+// projects are the projects with a timeline this server can show: its
+// own first, then every folder alog keeps a decision graph for that
+// records turns. Each appears once, by its root.
+func (s *Server) projects() []*engine.Engine {
+	var out []*engine.Engine
+	seen := map[string]bool{}
+	add := func(e *engine.Engine) {
+		if e != nil && !seen[e.Store.Root] {
+			seen[e.Store.Root] = true
+			out = append(out, e)
+		}
 	}
-	return false
+	add(s.Eng)
+	if s.Home != "" {
+		var folders []string
+		for _, f := range capture.FolderSpaces(s.Home) {
+			folders = append(folders, f)
+		}
+		sort.Strings(folders)
+		for _, f := range folders {
+			if e, err := engine.Open(f); err == nil {
+				add(e)
+			}
+		}
+	}
+	return out
 }
 
-func (s *Server) index() (*index.Index, error) {
-	return index.Load(s.Eng.Repo, s.Eng.Store.Dir())
+// eng is the project a timeline request is for: the one its ?p= names
+// (only a root from projects, never any other path), or this server's own.
+// It answers the request itself when there's none.
+func (s *Server) eng(w http.ResponseWriter, r *http.Request) (*engine.Engine, bool) {
+	p := r.URL.Query().Get("p")
+	if p == "" || (s.Eng != nil && p == s.Eng.Store.Root) {
+		if s.Eng == nil {
+			fail(w, errors.New("alog web was started outside a project, so there's no timeline: only memory graphs"), http.StatusNotFound)
+			return nil, false
+		}
+		return s.Eng, true
+	}
+	for _, e := range s.projects() {
+		if e.Store.Root == p {
+			return e, true
+		}
+	}
+	fail(w, errors.New("no alog timeline for that project"), http.StatusNotFound)
+	return nil, false
+}
+
+func loadIndex(e *engine.Engine) (*index.Index, error) {
+	return index.Load(e.Repo, e.Store.Dir())
+}
+
+// apiProjects lists the projects with a timeline, for the Timeline browser.
+// They're all Claude Code (or other agent) work in a folder: the browser
+// files them under Terminal.
+func (s *Server) apiProjects(w http.ResponseWriter, r *http.Request) {
+	out := []map[string]any{}
+	for _, e := range s.projects() {
+		p := map[string]any{"root": e.Store.Root, "name": filepath.Base(e.Store.Root), "current": e == s.Eng, "surfaces": []string{surfaceTerm}, "turns": 0, "sessions": 0}
+		if idx, err := loadIndex(e); err == nil {
+			sessions := map[string]bool{}
+			for _, it := range idx.Items {
+				if it.Note.Session != "" {
+					sessions[it.Note.Session] = true
+				}
+			}
+			p["turns"], p["sessions"] = len(idx.Items), len(sessions)
+			if len(idx.Items) > 0 {
+				p["last"] = idx.Items[0].Date
+			}
+		}
+		out = append(out, p)
+	}
+	reply(w, map[string]any{"projects": out})
 }
 
 func (s *Server) apiLog(w http.ResponseWriter, r *http.Request) {
-	if s.noProject(w) {
+	eng, ok := s.eng(w, r)
+	if !ok {
 		return
 	}
-	idx, err := s.index()
+	idx, err := loadIndex(eng)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
 	reply(w, map[string]any{
-		"project": s.Eng.Store.Root,
-		"name":    filepath.Base(s.Eng.Store.Root),
+		"project": eng.Store.Root,
+		"name":    filepath.Base(eng.Store.Root),
 		"items":   idx.Items,
 	})
 }
 
 func (s *Server) apiShow(w http.ResponseWriter, r *http.Request) {
-	if s.noProject(w) {
+	eng, ok := s.eng(w, r)
+	if !ok {
 		return
 	}
-	e, n, err := history.Resolve(s.Eng.Repo, r.PathValue("ref"))
+	e, n, err := history.Resolve(eng.Repo, r.PathValue("ref"))
 	if err != nil {
 		fail(w, err, http.StatusNotFound)
 		return
 	}
-	t, err := history.Load(s.Eng.Store, e, n)
+	t, err := history.Load(eng.Store, e, n)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
 	patch := ""
 	if n.Kind != record.Baseline {
-		if patch, err = s.Eng.Repo.Patch(e.Hash, false); err != nil {
+		if patch, err = eng.Repo.Patch(e.Hash, false); err != nil {
 			fail(w, err, http.StatusInternalServerError)
 			return
 		}
@@ -196,10 +265,11 @@ func (s *Server) apiShow(w http.ResponseWriter, r *http.Request) {
 // apiPatch serves a snapshot's diff as a .patch file (applies with git apply,
 // paths relative to the project root).
 func (s *Server) apiPatch(w http.ResponseWriter, r *http.Request) {
-	if s.noProject(w) {
+	eng, ok := s.eng(w, r)
+	if !ok {
 		return
 	}
-	e, n, err := history.Resolve(s.Eng.Repo, r.PathValue("ref"))
+	e, n, err := history.Resolve(eng.Repo, r.PathValue("ref"))
 	if err != nil {
 		fail(w, err, http.StatusNotFound)
 		return
@@ -208,7 +278,7 @@ func (s *Server) apiPatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, errors.New("the baseline has no diff: it is the whole project"), http.StatusBadRequest)
 		return
 	}
-	patch, err := s.Eng.Repo.Patch(e.Hash, false)
+	patch, err := eng.Repo.Patch(e.Hash, false)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
@@ -219,7 +289,8 @@ func (s *Server) apiPatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
-	if s.noProject(w) {
+	eng, ok := s.eng(w, r)
+	if !ok {
 		return
 	}
 	q := index.ParseQuery(r.URL.Query().Get("q"))
@@ -227,7 +298,7 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]any{"hits": []index.Hit{}, "words": []string{}})
 		return
 	}
-	idx, err := s.index()
+	idx, err := loadIndex(eng)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
@@ -240,7 +311,8 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiWhy(w http.ResponseWriter, r *http.Request) {
-	if s.noProject(w) {
+	eng, ok := s.eng(w, r)
+	if !ok {
 		return
 	}
 	file, start, end, err := history.ParseFileSpec(r.URL.Query().Get("spec"))
@@ -249,13 +321,13 @@ func (s *Server) apiWhy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Paths are relative to the project root here, never the server's cwd.
-	rel, err := history.ProjectPath(s.Eng.Store.Root, filepath.Join(s.Eng.Store.Root, filepath.FromSlash(file)))
+	rel, err := history.ProjectPath(eng.Store.Root, filepath.Join(eng.Store.Root, filepath.FromSlash(file)))
 	if err != nil {
 		fail(w, err, http.StatusBadRequest)
 		return
 	}
 	if start == 0 {
-		entries, err := s.Eng.Repo.LogWith(shadow.LogOptions{Paths: []string{rel}})
+		entries, err := eng.Repo.LogWith(shadow.LogOptions{Paths: []string{rel}})
 		if err != nil {
 			fail(w, err, http.StatusInternalServerError)
 			return
@@ -267,7 +339,7 @@ func (s *Server) apiWhy(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]any{"path": rel, "history": items})
 		return
 	}
-	origins, err := history.Why(s.Eng.Repo, rel, start, end)
+	origins, err := history.Why(eng.Repo, rel, start, end)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such path") || strings.Contains(err.Error(), "no such file") {
 			fail(w, fmt.Errorf("%s isn't in alog's history yet", rel), http.StatusNotFound)
@@ -291,12 +363,12 @@ func fail(w http.ResponseWriter, err error, code int) {
 }
 
 // pages serves the static files, and the page itself for the app's paths
-// (/g/…, /s/…, /q/…, /why/…), which the page routes in the browser.
+// (/timeline, /memory/…, /s/…, /q/…, /why/…, and the older /t and /g/…), which the page routes in the browser.
 func pages(files fs.FS) http.Handler {
 	static := http.FileServerFS(files)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if p == "/g" || strings.HasPrefix(p, "/g/") || strings.HasPrefix(p, "/s/") || strings.HasPrefix(p, "/q/") || strings.HasPrefix(p, "/why/") {
+		if p == "/memory" || p == "/timeline" || strings.HasPrefix(p, "/memory/") || p == "/g" || p == "/t" || strings.HasPrefix(p, "/g/") || strings.HasPrefix(p, "/s/") || strings.HasPrefix(p, "/q/") || strings.HasPrefix(p, "/why/") {
 			index, err := fs.ReadFile(files, "index.html")
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)

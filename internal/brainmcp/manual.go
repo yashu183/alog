@@ -172,7 +172,7 @@ func (t tools) manualCheckpoint(args json.RawMessage, client string) (string, er
 		options = append(options, brain.PointOption{Title: o.Title, Summary: o.Summary, Add: o.Add, Modify: o.Modify, Remove: o.Remove})
 	}
 	r, err := s.SavePoint(g.ID, a.Key, brain.PointDelta{
-		Base: strings.TrimSpace(a.Base), Title: a.Title, Summary: a.Summary, Source: source(client),
+		Base: strings.TrimSpace(a.Base), Title: a.Title, Summary: a.Summary, Source: source(client), Surface: surface(client),
 		Add: a.Add, Modify: a.Modify, Remove: a.Remove,
 		AddQuestions: a.AddQuestions, ModifyQuestions: a.ModifyQuestions, ResolveQuestions: a.ResolveQuestions,
 		Intent: a.Intent, BranchName: a.BranchName, Options: options, Pick: strings.TrimSpace(a.Pick),

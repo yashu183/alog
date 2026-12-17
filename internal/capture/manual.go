@@ -47,6 +47,20 @@ type decisionGraph struct {
 	Graph string `json:"graph"`
 }
 
+// FolderSpaces maps each space directory a Claude Code folder uses to that
+// folder, from the folder index. Read only: it takes no lock.
+func FolderSpaces(home string) map[string]string {
+	idx, err := loadIndex(home)
+	out := map[string]string{}
+	if err != nil {
+		return out
+	}
+	for folder, dg := range idx.Folders {
+		out[dg.Space] = folder
+	}
+	return out
+}
+
 func indexPath(home string) string { return filepath.Join(home, "decision-graphs.json") }
 
 // ProjectFolder is the folder whose decision graph a session in cwd uses:
