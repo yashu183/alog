@@ -62,6 +62,8 @@ type graphInfo struct {
 	Nodes    int       `json:"nodes"`
 	Updated  time.Time `json:"updated"` // the newest node, or the graph's creation
 	Surfaces []string  `json:"surfaces"`
+	// HeadTitle names the head node, for the Memory home's cards.
+	HeadTitle string `json:"head_title,omitempty"`
 }
 
 // Where a graph was made, for the Memory browser's three folders.
@@ -168,6 +170,9 @@ func describe(ref string, sp *brain.Space, folder string) spaceInfo {
 		for _, n := range nodes {
 			if n.Created.After(gi.Updated) {
 				gi.Updated = n.Created
+			}
+			if n.ID == g.Head {
+				gi.HeadTitle = n.Title
 			}
 		}
 		for _, s := range gi.Surfaces {

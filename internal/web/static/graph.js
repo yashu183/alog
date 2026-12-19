@@ -79,6 +79,7 @@ async function graphRoute(raw) {
   const parts = raw.split("/").slice(2).map(decodeURIComponent); // "/memory/space/graph/node"
   const [space = "", graph = "", node = ""] = parts;
   const moved = space !== g.space || graph !== g.graph;
+  const then = g.then; g.then = null; // an action asked for from the home
   if (moved) { g.data = null; g.seen = ""; g.after = null; }
   if (moved || node !== g.node) { g.busy = false; if (!g.keepFlash) g.flash = null; }
   g.keepFlash = false;
@@ -89,7 +90,9 @@ async function graphRoute(raw) {
   try { await loadGraph(); }
   catch (err) { detail.replaceChildren(el("div", { class: "error" }, err.message)); timeline.replaceChildren(backLink()); return; }
   renderTree();
-  return node ? showNode(node) : showGraph();
+  if (node) return showNode(node);
+  showGraph();
+  if (then === "open") await safely(() => openChat(graphAPI("open")));
 }
 
 async function loadGraph() {
@@ -173,9 +176,9 @@ function graphCrumb() {
   try { from = sessionStorage.getItem("alog.memfrom") || ""; } catch { /* storage off */ }
   const src = SOURCES.find((x) => x.id === from && surf.includes(x.id)) || SOURCES.find((x) => surf.includes(x.id));
   const sep = () => el("span", { class: "sep", "aria-hidden": "true" }, "›");
-  return el("nav", { class: "gcrumb", "aria-label": "Back to" },
-    el("a", { href: "/memory" }, "Memory"),
-    src && [sep(), el("a", { href: `/memory?in=${src.id}` }, src.name)],
+  const up = src && f ? `/memory?in=${src.id}&s=${enc(f.ref)}` : src ? `/memory?in=${src.id}` : "/memory";
+  return el("nav", { class: "gcrumb", "aria-label": "Back to" }, crumbBack(up),
+    src ? el("a", { href: `/memory?in=${src.id}` }, src.name) : el("a", { href: "/memory" }, "Memory"),
     src && f && [sep(), el("a", { href: `/memory?in=${src.id}&s=${enc(f.ref)}` }, f.name)]);
 }
 
@@ -206,13 +209,11 @@ const SVG_SESSION = ["svg", { class: "mb-chat", viewBox: "0 0 52 44" },
   ["path", { class: "b1", d: "M14 4h30a5 5 0 0 1 5 5v14a5 5 0 0 1-5 5h-2v6l-7-6H14a5 5 0 0 1-5-5V9a5 5 0 0 1 5-5z" }],
   ["path", { class: "b2", d: "M7 14h28a5 5 0 0 1 5 5v13a5 5 0 0 1-5 5H17l-8 6v-6H7a5 5 0 0 1-5-5V19a5 5 0 0 1 5-5z" }],
   ["path", { class: "tx", d: "M10 23h19M10 29h12" }]];
-// Every turn of the project: the same card, stacked.
-const SVG_TURNS = ["svg", { class: "mb-graph", viewBox: "0 0 64 52" },
-  ["rect", { class: "card off", x: 8, y: 2, width: 54, height: 42, rx: 8 }],
-  ["rect", { class: "card", x: 2, y: 8, width: 54, height: 42, rx: 8 }],
-  ["circle", { cx: 14, cy: 20, r: 3 }], ["path", { class: "ln", d: "M22 20h22" }],
-  ["circle", { cx: 14, cy: 29, r: 3 }], ["path", { class: "ln", d: "M22 29h16" }],
-  ["circle", { cx: 14, cy: 38, r: 3 }], ["path", { class: "ln", d: "M22 38h20" }]];
+// Every turn of the project: a stack of list cards, drawn in the chat icon's box and fills so the tiles line up.
+const SVG_TURNS = ["svg", { class: "mb-chat", viewBox: "0 0 52 44" },
+  ["rect", { class: "b1", x: 10, y: 2, width: 40, height: 32, rx: 5 }],
+  ["rect", { class: "b2", x: 2, y: 9, width: 40, height: 33, rx: 5 }],
+  ["path", { class: "tx", d: "M10 19h3M18 19h16M10 26h3M18 26h12M10 33h3M18 33h14" }]];
 function svgBuild([tag, attrs, ...kids]) {
   const x = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(attrs)) x.setAttribute(k, v);
@@ -225,6 +226,78 @@ function svgIcon(spec, cls) {
 }
 function folderIcon(src) {
   return el("span", { class: "mb-ficon" }, svgIcon(SVG_FOLDER, "mb-fwrap"), src && svgIcon(SVG_SRC[src.icon], "mb-badge"));
+}
+
+// A small graph glyph for the home's rows.
+const SVG_GRAPH_SM = ["svg", { viewBox: "0 0 24 24" }, ["circle", { cx: 12, cy: 5, r: 2 }], ["circle", { cx: 12, cy: 12, r: 2 }],
+  ["circle", { cx: 17, cy: 19, r: 2 }], ["circle", { cx: 7, cy: 19, r: 2 }], ["path", { d: "M12 7v3M12 14c0 2 5 1.5 5 3M12 14c0 2-5 1.5-5 3" }]];
+
+// homePage lays out Memory's and Timeline's first page across the width:
+// the places as cards, the three newest things to pick up as big cards with
+// one action, then the rest as rows. The details pane stays hidden unless a
+// form or message fills it.
+// items: [{href, icon, name, where, sub, size, when, green, action: [label, run]}],
+// or null while they load.
+function homePage({ title, add, places, items, help, empty, flash }) {
+  document.body.classList.add("home");
+  const card = (x) => el("div", { class: "h-card" },
+    el("a", { class: "h-cover", href: x.href, "aria-label": x.name }),
+    el("span", { class: "where" }, x.where),
+    el("span", { class: "nm" }, x.name),
+    x.sub && el("span", { class: "hd" }, x.sub),
+    el("span", { class: "ft" }, `${x.size} · ${x.when}`,
+      x.action && (x.action[1] ? button(x.action[0], x.action[1], "small")
+        : el("a", { class: "btn small", href: x.href }, x.action[0]))));
+  const row = (x) => el("a", { class: "h-row", href: x.href },
+    el("span", { class: "h-ic" + (x.green ? " g" : "") }, x.icon),
+    el("span", { class: "h-nm" }, el("span", { class: "nm" }, x.name), el("span", { class: "where" }, x.where)),
+    el("span", { class: "hd" }, x.sub || ""), el("span", { class: "num" }, x.size), el("span", { class: "ago" }, x.when));
+  const rest = (items || []).slice(3); // items null: still loading
+  timeline.replaceChildren(el("div", { class: "h-page" },
+    flash,
+    el("div", { class: "mb-top" }, el("div", { class: "mb-crumb" }, el("b", {}, title)), el("span", { class: "spacer" }), add),
+    el("section", { class: "h-sec" }, el("div", { class: "h-places" }, places.map((x) =>
+      el("a", { class: "h-place" + (x.dim ? " dim" : ""), href: x.href }, x.icon, el("span", {}, el("b", {}, x.name), el("span", {}, x.meta)))))),
+    !items ? el("section", { class: "h-sec", "aria-busy": "true" }, el("h2", {}, "Pick up where you left off"),
+        el("div", { class: "h-cards" }, [0, 1, 2].map(() => el("div", { class: "h-card sk" }))))
+    : items.length
+      ? el("section", { class: "h-sec" }, el("h2", {}, "Pick up where you left off"), el("div", { class: "h-cards" }, items.slice(0, 3).map(card)))
+      : el("div", { class: "empty" }, empty),
+    rest.length > 0 && el("section", { class: "h-sec h-grow" }, el("h2", {}, "Earlier ", el("span", { class: "n" }, `${rest.length} more`)),
+      el("div", { class: "h-rows h-scroll" }, rest.map(row))),
+    el("details", { class: "h-help" }, el("summary", {}, `How ${title} works`), ...help)));
+  detail.replaceChildren();
+}
+
+// memoryHome is Memory's first page: the places, then every graph, newest first.
+function memoryHome(data, folders) {
+  const items = [];
+  for (const f of folders) for (const gr of f.graphs) {
+    const repo = gr.space.kind === "repo", src = SOURCES.find((x) => (gr.surfaces || []).includes(x.id));
+    const href = graphPath(gr.space.ref, gr.id);
+    items.push({ href, updated: gr.updated, name: repo ? "Code history" : gr.name, where: `${src ? src.name + " › " : ""}${f.name}`,
+      icon: svgBuild(repo ? SVG_SRC.tab : SVG_GRAPH_SM), green: repo,
+      sub: gr.head_title ? `Head: ${gr.head_title}` : "",
+      size: plural(gr.nodes, repo ? "turn" : "node", repo ? "turns" : "nodes"), when: ago(gr.updated),
+      action: repo ? ["Open", null] : [gr.nodes ? "New chat from head" : "Start a chat", () => { g.then = "open"; go(href); }] });
+  }
+  items.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+  homePage({
+    title: "Memory", flash: g.flash ? flashView() : null,
+    add: button("+ new space", () => newSpaceForm()),
+    places: SOURCES.map((x) => {
+      const spaces = folders.filter((s) => (s.surfaces || []).includes(x.id));
+      const graphs = spaces.reduce((n, s) => n + s.graphs.filter((gr) => (gr.surfaces || []).includes(x.id)).length, 0);
+      return { href: `/memory?in=${x.id}`, icon: folderIcon(x), name: x.name, dim: !spaces.length,
+        meta: `${plural(spaces.length, "space", "spaces")} · ${plural(graphs, "graph", "graphs")}` };
+    }),
+    items, empty: "No memory yet. Start a graph from a chat, or with + new space.",
+    help: [el("p", {}, "A space is a topic (or a repo). Each graph in it is one idea or feature: a tree of checkpoints and decisions. ",
+        "The active path, from the root to the head, is all a chat is given. Other branches stay out of it."),
+      el("p", {}, "In Claude Desktop (after ", el("code", {}, "alog install claude-desktop"), "), say ",
+        el("em", {}, "“start a new alog graph called pricing in my Startup ideas space”"), ". Claude saves checkpoints as the idea moves forward.")],
+  });
+  g.flash = null;
 }
 
 // mbView is how the browser lists things: "icons" or "list". Remembered.
@@ -281,16 +354,9 @@ async function showSpaces(quiet) {
   const sep = () => el("span", { class: "sep" }, "›");
 
   let crumbs, items, add;
-  if (!src) {
-    crumbs = [crumb("Memory")];
-    add = button("+ new space", () => newSpaceForm());
-    items = SOURCES.map((x) => {
-      const spaces = folders.filter((s) => (s.surfaces || []).includes(x.id));
-      const graphs = spaces.reduce((n, s) => n + s.graphs.filter((gr) => (gr.surfaces || []).includes(x.id)).length, 0);
-      return { href: `/memory?in=${x.id}`, icon: folderIcon(x), name: x.name, meta: `${plural(spaces.length, "space", "spaces")} · ${plural(graphs, "graph", "graphs")}`, dim: !spaces.length };
-    });
-  } else if (!sp) {
-    crumbs = [crumb("Memory", "/memory"), sep(), crumb(src.name)];
+  if (!src) return memoryHome(data, folders);
+  if (!sp) {
+    crumbs = [crumbBack("/memory"), crumb(src.name)];
     add = button("+ new space", () => newSpaceForm());
     items = folders.filter(inSrc).map((s) => {
       const n = s.graphs.filter(inSrc).length;
@@ -298,7 +364,7 @@ async function showSpaces(quiet) {
         meta: plural(n, "graph", "graphs") + (s.repo ? " · this repo" : ""), menu: s.main && spaceMenu(s.main) };
     });
   } else {
-    crumbs = [crumb("Memory", "/memory"), sep(), crumb(src.name, `/memory?in=${src.id}`), sep(), crumb(sp.name)];
+    crumbs = [crumbBack(`/memory?in=${src.id}`), crumb(src.name, `/memory?in=${src.id}`), sep(), crumb(sp.name)];
     add = button("+ new graph", () => newGraphForm(sp.ref));
     items = sp.graphs.filter(inSrc).map((gr) => ({ href: graphPath(gr.space.ref, gr.id), icon: svgIcon(SVG_GRAPH, "mb-gicon"),
       name: gr.space.kind === "repo" ? `Code history${gr.space.graphs.length > 1 ? ": " + gr.name : ""}` : gr.name,
@@ -323,8 +389,13 @@ async function showSpaces(quiet) {
         el("a", { class: "mb-link", href: it.href, title: it.title || null }, it.icon, el("span", { class: "mb-name" }, it.name), el("span", { class: "mb-meta" }, it.meta)),
         it.menu)))
     : el("div", { class: "empty" }, src ? (sp ? "No graphs here yet." : `Nothing from ${src.name} yet.`) : "No memory yet.");
-  timeline.replaceChildren(el("div", { class: "mb" }, el("div", { class: "mb-top" }, el("div", { class: "mb-crumb" }, ...crumbs), el("span", { class: "spacer" }), add, views), body));
-  if (!quiet) spacesWelcome(data);
+  // The places' pages are full width like the home: the details pane shows
+  // only for a form.
+  document.body.classList.add("home");
+  timeline.replaceChildren(el("div", { class: "mb" }, g.flash ? flashView() : null,
+    el("div", { class: "mb-top" }, el("div", { class: "mb-crumb" }, ...crumbs), el("span", { class: "spacer" }), add, views), body));
+  g.flash = null;
+  if (!quiet) { g.busy = false; detail.replaceChildren(); }
 }
 
 // rowMenu is a ⋯ button with a small menu. items: [{label, danger, run}].
@@ -411,17 +482,13 @@ function forgetSpace(sp) {
   input.focus();
 }
 
-function spacesWelcome(data) {
+// spacesWelcome closes a form beside the Memory pages: the page goes back to
+// full width, and shows any flash message.
+function spacesWelcome() {
   g.busy = false;
-  detail.replaceChildren(g.flash ? flashView() : "", el("div", { class: "welcome" },
-    el("h1", {}, "What your agents remember"),
-    el("p", {}, "A space is a topic (or this repo). Each graph in it is one idea or feature: a tree of checkpoints and decisions. ",
-      "The active path, from the root to the head, is all a chat is given. Other branches stay out of it."),
-    el("p", {}, "In Claude Desktop (after ", el("code", {}, "alog install claude-desktop"), "), say ",
-      el("em", {}, "“start a new alog graph called pricing in my Startup ideas space”"), ". Claude saves checkpoints as the idea moves forward."),
-    el("div", { class: "gactions" },
-      button("New space", () => newSpaceForm()),
-      data.spaces.length > 0 && button("New graph", () => newGraphForm(data.spaces[0].ref)))));
+  detail.replaceChildren();
+  lastSpacesSeen = "";
+  showSpaces(true);
 }
 
 function newSpaceForm() {
@@ -830,10 +897,13 @@ function flashView() {
 
 function showFlash(f) {
   g.flash = f;
-  const old = detail.querySelector(".flash");
+  // A full-width page with no form beside it shows the flash on the page.
+  const page = document.body.classList.contains("home") && !detail.children.length && timeline.querySelector(".mb, .h-page");
+  const host = page || detail;
+  const old = host.querySelector(".flash");
   const v = flashView();
   if (old) old.replaceWith(v);
-  else detail.prepend(v);
+  else host.prepend(v);
 }
 
 // ---------- forms ----------

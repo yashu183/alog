@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/search", s.apiSearch)
 	mux.HandleFunc("GET /api/why", s.apiWhy)
 	mux.HandleFunc("GET /api/session", s.apiSession)
+	mux.HandleFunc("POST /api/rename", s.apiRename)
 	s.graphRoutes(mux)
 	return s.guard(mux)
 }
@@ -197,8 +198,13 @@ func loadIndex(e *engine.Engine) (*index.Index, error) {
 // files them under Terminal.
 func (s *Server) apiProjects(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
+	given := s.loadNames().Projects
 	for _, e := range s.projects() {
-		p := map[string]any{"root": e.Store.Root, "name": filepath.Base(e.Store.Root), "current": e == s.Eng, "surfaces": []string{surfaceTerm}, "turns": 0, "sessions": 0}
+		name := filepath.Base(e.Store.Root)
+		if n := given[e.Store.Root]; n != "" {
+			name = n
+		}
+		p := map[string]any{"root": e.Store.Root, "name": name, "folder": filepath.Base(e.Store.Root), "current": e == s.Eng, "surfaces": []string{surfaceTerm}, "turns": 0, "sessions": 0}
 		if idx, err := loadIndex(e); err == nil {
 			sessions := map[string]bool{}
 			for _, it := range idx.Items {
@@ -226,10 +232,16 @@ func (s *Server) apiLog(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
+	n := s.loadNames()
+	name := filepath.Base(eng.Store.Root)
+	if v := n.Projects[eng.Store.Root]; v != "" {
+		name = v
+	}
 	reply(w, map[string]any{
-		"project": eng.Store.Root,
-		"name":    filepath.Base(eng.Store.Root),
-		"items":   idx.Items,
+		"project":  eng.Store.Root,
+		"name":     name,
+		"items":    idx.Items,
+		"sessions": n.Sessions[eng.Store.Root], // the names given to sessions
 	})
 }
 

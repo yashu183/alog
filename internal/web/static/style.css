@@ -483,12 +483,19 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 /* ---------- the Memory browser: where you worked → spaces → graphs ---------- */
 .mb { padding: 14px 16px 24px; }
 .mb-top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
-.mb-crumb { font-size: 15px; color: var(--muted); display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.mb-crumb { font-size: 15px; color: var(--muted); display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mb-crumb b { color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mb-crumb a { color: var(--muted); } .mb-crumb a:hover { text-decoration: none; }
 .mb-crumb .sep { color: var(--faint); }
 .mb-views a { cursor: pointer; }
 .mb-item { position: relative; }
+/* An open ⋯ menu sits over the rows below it. */
+.mb-item:has(.gpop:not([hidden])) { z-index: 20; }
+/* ← up one step, at the start of a breadcrumb. */
+.crumb-back { flex: none; align-self: center; display: inline-grid; place-items: center; width: 26px; height: 26px; margin-right: 4px;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--muted); font-size: 14px; line-height: 1; }
+.mb-crumb a.crumb-back:hover, .gcrumb a.crumb-back:hover { border-color: var(--accent); color: var(--accent); font-weight: 400; text-decoration: none; }
+.gcrumb .crumb-back { width: 22px; height: 22px; font-size: 12px; }
 .mb-item.dim { opacity: .5; }
 .mb-item .gmenu-wrap, .mb-item .gmenu-wrap.inline { position: absolute; margin: 0; }
 .mb-link { color: inherit; } .mb-link:hover { text-decoration: none; }
@@ -498,7 +505,7 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .mb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 .mb-grid .mb-link { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 14px 8px 12px; border-radius: 10px; text-align: center; }
 .mb-grid .mb-item:hover .mb-link { background: var(--panel); box-shadow: var(--shadow); outline: 1px solid var(--line); }
-.mb-grid .mb-name { font-size: 13px; line-height: 1.3; max-width: 120px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mb-grid .mb-name { font-size: 13px; line-height: 1.3; min-height: 2.6em; max-width: 120px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .mb-grid .mb-meta { font-size: 11.5px; }
 .mb-grid .gmenu-wrap { top: 2px; right: 2px; opacity: 0; }
 .mb-grid .mb-item:hover .gmenu-wrap, .mb-grid .gmenu-wrap:focus-within { opacity: 1; }
@@ -525,7 +532,10 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .mb-list .mb-gicon .card { fill: none; stroke: none; }
 .mb-list .mb-gicon .ln { stroke-width: 3; }
 .mb-list .gmenu-wrap { top: 50%; right: 8px; transform: translateY(-50%); }
-.tl-crumb { padding: 12px 16px 10px; margin: 0; border-bottom: 1px solid var(--line); }
+.tl-crumb { padding: 0 16px; margin: 0; border-bottom: 1px solid var(--line); height: 46px; box-sizing: border-box; flex-wrap: nowrap;
+  position: sticky; top: 0; z-index: 2; background: var(--panel); }
+/* The day headers stick just under the breadcrumb. */
+.tl-crumb ~ .day { top: 46px; }
 .mb-item div.mb-link { cursor: default; }
 .mb-graph .card.off { fill: none; stroke: var(--faint); stroke-dasharray: 3 3; }
 .mb-list .mb-gicon .card.off { stroke: none; }
@@ -540,7 +550,7 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 
 /* ---------- the graph page's header: breadcrumb, Legend, actions ---------- */
 .ghead { align-items: flex-start; }
-.gcrumb { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.gcrumb { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .gcrumb a { color: var(--muted); }
 .gcrumb a:hover { text-decoration: none; }
 .gcrumb .sep { color: var(--faint); }
@@ -587,3 +597,135 @@ body.gv-full.gv-closed .gzoom { right: 12px; }
 .gcrumb > a:last-child, .mb-crumb > :last-child, .tl-crumb > :last-child { color: var(--accent); }
 /* Hovering a breadcrumb link: white and bold. */
 .gcrumb a:hover, .mb-crumb a:hover, .tl-crumb a:hover { color: var(--text); font-weight: 700; text-decoration: none; }
+
+/* ---------- the homes: Memory's and Timeline's first page, across the width ---------- */
+body.home main { grid-template-columns: 1fr; }
+body.home .detail:empty { display: none; }
+body.home:has(.detail:not(:empty)) main { grid-template-columns: 1fr minmax(340px, 420px); }
+body.home .timeline { background: var(--bg); border-right: 0; }
+body.home:has(.detail:not(:empty)) .timeline { border-right: 1px solid var(--line); }
+.h-page, body.home .mb { max-width: 1120px; margin: 0 auto; padding: 24px 32px 64px; }
+.h-page > .flash, body.home .mb > .flash { margin: 0 0 16px; }
+.h-sec { margin: 0 0 24px; }
+.h-sec > h2 { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin: 0 0 10px; font-weight: 600; }
+.h-sec > h2 .n { color: var(--muted); letter-spacing: 0; text-transform: none; font-weight: 500; margin-left: 4px; }
+.h-places { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.h-place { display: flex; gap: 12px; align-items: center; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); }
+.h-place { transition: border-color .12s ease, box-shadow .12s ease; }
+.h-place:hover { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); text-decoration: none; }
+.h-place.dim { opacity: .5; }
+.h-place .mb-ficon { flex: none; width: 48px; height: 39px; margin: 0; }
+.h-place .mb-ficon .mb-fwrap svg { width: 48px; height: 39px; }
+.h-place .mb-ficon .mb-badge { width: 16px; height: 16px; }
+.h-place b { display: block; font-size: 14px; }
+.h-place b + span { color: var(--faint); font-size: 12px; }
+/* Placeholders while a home loads. */
+.h-place.sk, .h-card.sk { min-height: 64px; background: linear-gradient(90deg, var(--panel) 30%, var(--line) 50%, var(--panel) 70%) 0 0 / 300% 100%;
+  animation: sk 1.4s ease-in-out infinite; pointer-events: none; }
+.h-card.sk { min-height: 150px; }
+.sk { display: block; border-radius: 6px; background: linear-gradient(90deg, var(--panel) 30%, var(--line) 50%, var(--panel) 70%) 0 0 / 300% 100%;
+  animation: sk 1.4s ease-in-out infinite; }
+.sk-crumb { width: 220px; height: 18px; }
+.sk-ln { width: 96px; height: 12px; margin: 3px auto; }
+.sk-ln.short { width: 64px; }
+.mb-list .sk-ln { width: 40%; margin: 3px 0; }
+.sk-ic { width: 52px; height: 44px; margin: 4px 6px 10px; border-radius: 10px; }
+.mb-list .sk-ic { width: 26px; height: 22px; margin: 0; }
+.h-row.sk { min-height: 52px; border-radius: 0; animation: sk 1.4s ease-in-out infinite; }
+.t-days h2 .sk-ln { margin: 4px 0; }
+@keyframes sk { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .sk, .h-place.sk, .h-card.sk, .h-row.sk { animation: none; } }
+.h-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.h-card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; min-height: 150px; color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel); transition: border-color .12s ease, box-shadow .12s ease; }
+.h-card:hover { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.h-cover { position: absolute; inset: 0; border-radius: 12px; }
+.h-cover:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.h-card .where { color: var(--muted); font-size: 12px; }
+.h-card .nm { font-weight: 700; font-size: 15px; line-height: 1.3; }
+.h-card .hd { color: var(--muted); font-size: 12.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.h-card .ft { margin-top: auto; display: flex; gap: 8px; align-items: center; color: var(--faint); font-size: 12px; }
+.h-card .ft .btn { margin-left: auto; position: relative; z-index: 1; }
+.h-rows { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.h-row { display: grid; grid-template-columns: 26px minmax(0, 1.3fr) minmax(0, 1fr) 84px 84px; gap: 12px; align-items: center;
+  padding: 10px 14px; border-top: 1px solid var(--line); color: var(--text); }
+.h-row:first-child { border-top: 0; }
+.h-row:hover { background: var(--raised); text-decoration: none; }
+.h-row .h-nm { min-width: 0; display: flex; flex-direction: column; }
+.h-row .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.h-row .where, .h-row .hd { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.h-row .num, .h-row .ago { color: var(--faint); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.h-ic { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.h-ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.h-ic.g { background: var(--ok-soft); color: var(--ok); }
+.h-help { color: var(--muted); font-size: 13px; }
+.h-help summary { cursor: pointer; }
+.h-help p { margin: 8px 0 0; max-width: 680px; }
+.h-help code { background: var(--panel); border: 1px solid var(--line); padding: 1px 6px; border-radius: 5px; }
+@media (max-width: 760px) {
+  .h-page, body.home .mb { padding: 16px; }
+  .h-row { grid-template-columns: 26px minmax(0, 1fr) 70px; }
+  .h-row .hd, .h-row .num { display: none; }
+}
+
+/* The turn list never scrolls sideways: a long badge is cut with an ellipsis. */
+.timeline { overflow-x: hidden; }
+.item .badges .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* The home's Earlier list scrolls inside a fixed height. */
+.h-rows.h-scroll { overflow-y: auto; }
+
+/* The homes and places' pages fit the window: the page itself doesn't
+   scroll, only its list does (Earlier on a home, the tiles on a place). A
+   window too short for the rest still scrolls the page as a fallback. */
+body.home .timeline { display: flex; flex-direction: column; }
+.h-page, body.home .mb { width: 100%; height: 100%; box-sizing: border-box; display: flex; flex-direction: column; min-height: 0; padding-bottom: 20px; }
+.h-page > *, body.home .mb > * { flex: none; }
+.h-page > .h-grow { flex: 1 1 auto; min-height: 160px; display: flex; flex-direction: column; }
+.h-grow > .h-rows { flex: 0 1 auto; min-height: 0; }
+.h-page > .h-help { margin-top: auto; }
+body.home .mb > .mb-grid, body.home .mb > .mb-list { flex: 0 1 auto; min-height: 120px; overflow-y: auto; }
+body.home .mb > .mb-grid { align-content: start; padding: 2px; margin: -2px; }
+
+/* ---------- a session's turns ---------- */
+/* The session's page: its turns across the width, like the homes, by day.
+   Only the list scrolls, under sticky day headings. */
+.h-page > .t-days { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.t-page .mb-top { margin-bottom: 18px; }
+.t-span { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
+.t-days .h-sec > h2 { position: sticky; top: 0; background: var(--bg); padding: 4px 0 8px; margin: 0; z-index: 1; }
+.t-row { grid-template-columns: 26px minmax(0, 1fr) 72px; align-items: start; }
+.t-row .h-nm { gap: 4px; }
+.t-row .nm { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.t-row .badges, .t-card .badges { margin: 0; }
+.t-row .badges:empty { display: none; }
+.t-row .ago { padding-top: 3px; }
+.t-ic { font-size: 13px; }
+.h-ic.t-ic.baseline, .h-ic.t-ic.restore { background: var(--ok-soft); color: var(--ok); }
+.t-card { min-height: 128px; }
+.t-card .where { display: flex; gap: 6px; align-items: center; }
+.t-card .nm { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; }
+
+/* Beside an open turn: the list has a header with a fold button, and folds
+   into a thin rail. */
+.t-side { display: flex; align-items: center; gap: 8px; height: 40px; box-sizing: border-box; padding: 0 8px 0 16px; border-bottom: 1px solid var(--line);
+  background: var(--panel); position: sticky; top: 46px; z-index: 2; }
+.t-side ~ .day { top: 86px; }
+.t-side-name { font-weight: 600; font-size: 13px; }
+.t-side-n { color: var(--faint); font-size: 12px; }
+.t-fold { display: inline-grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px;
+  background: none; color: var(--muted); cursor: pointer; padding: 0; }
+.t-side .t-fold { margin-left: auto; }
+.t-fold svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.t-fold:hover, .t-fold:focus-visible { background: var(--sel); color: var(--text); outline: none; }
+body.t-closed main { grid-template-columns: 44px 1fr; }
+body.t-closed .timeline { overflow: hidden; }
+.t-rail { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 0;
+  border: 0; background: var(--panel); color: var(--muted); font: inherit; cursor: pointer; }
+.t-rail:hover .t-fold, .t-rail:focus-visible .t-fold { background: var(--sel); color: var(--text); }
+.t-rail:focus-visible { outline: none; }
+.t-rail-label { writing-mode: vertical-rl; font-size: 12px; letter-spacing: .04em; }
+@media (max-width: 760px) {
+  .t-span { display: none; }
+}
+/* The last step of a breadcrumb gives way first, ending in "…". */
+.mb-crumb > :last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
