@@ -7,14 +7,16 @@ records the prompt and decisions behind each change. It works with any agent. Se
 
 ```bash
 # once per machine
-go install ./cmd/alog                       # from this repo; puts alog in ~/go/bin
-echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc
+npm i -g alog-memory                        # or, from this repo: go install ./cmd/alog
 alog install vscode                         # editor extension (add --cursor for Cursor)
 
 # once per project
 cd ~/code/my-app
 alog install claude-code                    # or: alog install cursor
 ```
+
+With `go install`, put `~/go/bin` on your PATH (`echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc`).
+Install with `npm i -g`, not `npx`: the hooks keep the binary's full path, and npx's cache can be cleared.
 
 Then work with your agent as usual. Every turn becomes a checkpoint you can see in the editor
 (line annotations, the Checkpoints view) and the web view (`alog web --open`).
@@ -230,3 +232,17 @@ The shadow history is a normal git repo, so the git tools you already know work 
 git --git-dir=.alog/repo log --stat
 git --git-dir=.alog/repo notes --ref=alog show HEAD
 ```
+
+## Publish to npm
+
+The npm package `alog-memory` runs a prebuilt binary. Each platform's binary is its own package
+(`alog-memory-darwin-arm64`, `alog-memory-linux-x64`, `alog-memory-win32-x64` and so on), listed as an
+optional dependency, so npm downloads only the one that fits. `npm/alog-memory/bin/alog.js` finds it and runs it.
+
+```bash
+node npm/build.mjs 0.2.0                       # build all 7 packages into dist/npm
+node npm/build.mjs 0.2.0 --publish --dry-run   # check what would be published
+node npm/build.mjs 0.2.0 --publish             # publish (needs npm login)
+```
+
+Pushing a tag like `v0.2.0` does the same in GitHub Actions (`.github/workflows/npm.yml`), with an `NPM_TOKEN` secret.

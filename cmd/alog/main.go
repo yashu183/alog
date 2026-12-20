@@ -359,6 +359,7 @@ func cmdInstall(args []string, install bool) error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	warnTemporary(exe)
 	command, events := claudecode.Command(exe), claudecode.Events
 	if agent == cursor.AgentName {
 		command, events = cursor.Command(exe), cursor.Events
@@ -613,4 +614,15 @@ func configure(eng *engine.Engine) {
 		eng.LogError(err)
 	}
 	eng.StepSnapshots = cfg.Snapshot == config.SnapshotStep
+}
+
+// warnTemporary warns when alog runs from npx's cache. Hooks and the Desktop
+// config keep the binary's full path, and npx may clear or move that cache,
+// which would leave them pointing at nothing.
+func warnTemporary(exe string) {
+	if !strings.Contains(filepath.ToSlash(exe), "/_npx/") {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "alog: warning: running from npx's cache, which npm may clear. The hooks would then stop working.")
+	fmt.Fprintln(os.Stderr, "alog: install it for good first (npm i -g alog-memory), then run alog install again.")
 }
