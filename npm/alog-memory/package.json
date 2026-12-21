@@ -2,12 +2,29 @@
   "name": "alog-memory",
   "version": "0.0.0",
   "description": "Git history for agent work: alog snapshots your project after every agent turn and records the prompt and decisions behind each change.",
-  "keywords": ["claude-code", "cursor", "agent", "decision-log", "history", "memory"],
+  "keywords": [
+    "claude-code",
+    "cursor",
+    "agent",
+    "decision-log",
+    "history",
+    "memory"
+  ],
   "license": "MIT",
   "homepage": "https://github.com/yashu183/alog#readme",
-  "repository": { "type": "git", "url": "git+https://github.com/yashu183/alog.git" },
-  "bin": { "alog": "bin/alog.js" },
-  "files": ["bin/alog.js", "README.md", "LICENSE"],
-  "engines": { "node": ">=16" },
-  "optionalDependencies": {}
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yashu183/alog.git"
+  },
+  "bin": {
+    "alog": "bin/alog.js"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=16"
+  }
 }

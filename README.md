@@ -235,12 +235,11 @@ git --git-dir=.alog/repo notes --ref=alog show HEAD
 
 ## Publish to npm
 
-The npm package `alog-memory` runs a prebuilt binary. Each platform's binary is its own package
-(`alog-memory-darwin-arm64`, `alog-memory-linux-x64`, `alog-memory-win32-x64` and so on), listed as an
-optional dependency, so npm downloads only the one that fits. `npm/alog-memory/bin/alog.js` finds it and runs it.
+The npm package `alog-memory` holds a prebuilt binary for macOS, Linux and Windows (arm64 and x64), in
+`bin/<os>-<cpu>/`, and `npm/alog-memory/bin/alog.js` runs the one for the machine. It's about 21 MB.
 
 ```bash
-node npm/build.mjs 0.2.0                       # build all 7 packages into dist/npm
+node npm/build.mjs 0.2.0                       # build into dist/npm/alog-memory
 node npm/build.mjs 0.2.0 --publish --dry-run   # check what would be published
 node npm/build.mjs 0.2.0 --publish             # publish (needs npm login)
 ```
