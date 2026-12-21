@@ -29,9 +29,9 @@ import (
 
 var version = "0.1.0-dev"
 
-const usage = `alog: git history for agent work
+const usage = `alog: git history for agent work, and memory graphs for your thinking
 
-Usage:
+Project history (run inside a project):
   alog init [dir]            start tracking a project (records a baseline snapshot)
   alog log [-n N] [--dir D]  show history: prompts, decisions, changed files
   alog show [ref] [--stat] [--json]
@@ -42,29 +42,16 @@ Usage:
   alog why <file>[:line[-end]] [--json]
                              which turn, prompt and decision produced these lines;
                              with no line, every snapshot that touched the file
-  alog search <words> [file:F agent:A session:S kind:K is:effect|inferred|logged]
+  alog search <words> [file:F agent:A session:S kind:K is:effect|logged]
                              find turns by prompt, decision, rejected option, file…
-  alog web [--port 7070] [--open]
-                             local web page: the history timeline (read-only) and
-                             the memory graphs (continue, make active, edit, forget)
-  alog extract [ref] [--all] [--force] [--dry-run] [--json]
-                             infer the decisions in a turn from what the agent wrote
-                             (local model via Ollama, or a heuristic without one).
-                             Runs in the background after every turn by default;
-                             settings are in .alog/config.json
   alog rewind <ref> [--dry-run] [--yes] [--force]
                              put the files back as they were at a snapshot (saves the
                              current state first, warns about pushes/deploys since)
-  alog fork <ref> <new-dir> [--no-git]
-                             new working copy at a snapshot, to try another path
-  alog event [--dir D]       read agent events (JSON, one or more) from stdin
 
-  alog run [--agent NAME] [--quiet 10s] -- <command> [args...]
-                             record any agent without hooks: snapshots when its file
-                             changes go quiet
-  alog mcp [--dir D]         MCP server with a log_decision tool, for any MCP agent
-
-Memory graph (ideation and code; --space S picks a space, --graph G a graph):
+Memory graphs (--space S picks a space, --graph G a graph):
+  alog mode [auto|manual]    show or set how conversations are saved: auto (as they
+                             go) or manual (only when you say checkpoint). Restart
+                             Claude Desktop and Claude Code sessions after a change
   alog space new <name> | list | forget <name>
                              a space holds graphs: a topic (~/.alog/spaces) or this repo
   alog graph new <name> [--branch B] | list | use <g> | rename <g> <name> | forget <g>
@@ -75,36 +62,38 @@ Memory graph (ideation and code; --space S picks a space, --graph G a graph):
   alog branch review | resolve ...
                              what an older alog or an outside change left, and how
                              to resolve it (no node is ever deleted)
-  alog tree                  the graph: ◉ head, ● active path, ○ inactive branches
-  alog node add <title> [--summary S] [--question Q] [--decide C --rejected R --why W]
-                             checkpoint at the head (or a decision you made)
-  alog node show|use|edit|forget <node>
-                             use = continue from there (other branches go inactive);
-                             forget deletes it and everything under it, for good
-  alog node copy <node> --to <graph>
-                             independent copy into another graph
-  alog context [node] [--json]
-                             what a new chat from there would know (active path only)
-  alog open [node] [--print | --seed] [--code]
-                             new Claude Desktop chat from there (default: the head),
-                             prefilled with what it remembers and a chat key; from a
-                             code node, a new Claude Code session (files put back first)
+  alog capture-import [--cwd DIR] <transcript.jsonl>
+                             save a past Claude Code session to the memory graph
 
-  alog install <agent> [--shared | --global | --print]
-                             hook alog into an agent (claude-code, cursor). With
-                             --global, Claude Code sessions outside an alog project
-                             are saved to the memory graph (~/.alog/spaces)
+The web page:
+  alog web [--port 7070] [--open]
+                             Timeline (each project's sessions and turns) and Memory
+                             (spaces, graphs, checkpoints and decisions)
+
+Setup:
+  alog install claude-code [--shared | --global | --print]
+                             hook alog into Claude Code. With --global, sessions
+                             outside an alog project are saved to ~/.alog/spaces
+  alog install cursor [--shared | --global | --print]
+                             hook alog into Cursor
   alog install claude-desktop [--config FILE | --print]
                              memory-graph tools in Claude Desktop (restart it after)
   alog install vscode [--cursor] [--vsix FILE]
                              editor extension: who wrote this line, prompt, decisions,
                              restore any checkpoint
   alog uninstall <agent> [--shared | --global]
-  alog hook <agent>          called by the agent's hooks; reads its hook JSON on stdin
   alog version
 
-Events are documented in DESIGN.md. Example:
-  echo '{"agent":"my-agent","session":"s1","kind":"prompt","payload":{"text":"add tests"}}' | alog event
+Used by other programs (you don't run these yourself):
+  alog hook <agent>          the agent's hooks call it with their JSON on stdin
+  alog mcp [--dir D]         the MCP server Claude Desktop and Claude Code talk to
+  alog event [--dir D]       agent events (JSON) on stdin, for agents with no adapter;
+                             the format is in DESIGN.md
+  alog context [node] [--json]
+                             what a new chat from a node knows; a Claude Code session
+                             opened from the web page runs it when the link is too long
+  alog capture-work <agent> <session>
+                             the hooks start it to save a session's turns (auto mode)
 `
 
 func main() {
@@ -124,34 +113,24 @@ func main() {
 		err = cmdShow(os.Args[2:])
 	case "why":
 		err = cmdWhy(os.Args[2:])
-	case "extract":
-		err = cmdExtract(os.Args[2:])
-	case "run":
-		err = cmdRun(os.Args[2:])
 	case "search":
 		err = cmdSearch(os.Args[2:])
 	case "web":
 		err = cmdWeb(os.Args[2:])
 	case "rewind":
 		err = cmdRewind(os.Args[2:])
-	case "fork":
-		err = cmdFork(os.Args[2:])
 	case "mcp":
 		err = cmdMCP(os.Args[2:])
+	case "mode":
+		err = cmdMode(os.Args[2:])
 	case "space":
 		err = cmdSpace(os.Args[2:])
 	case "graph":
 		err = cmdGraph(os.Args[2:])
-	case "node":
-		err = cmdNode(os.Args[2:])
 	case "branch":
 		err = cmdBranch(os.Args[2:])
-	case "tree":
-		err = cmdTree(os.Args[2:])
 	case "context":
 		err = cmdContext(os.Args[2:])
-	case "open":
-		err = cmdOpen(os.Args[2:])
 	case "hook":
 		err = cmdHook(os.Args[2:])
 	case "capture-work":
@@ -380,6 +359,7 @@ func cmdInstall(args []string, install bool) error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	warnTemporary(exe)
 	command, events := claudecode.Command(exe), claudecode.Events
 	if agent == cursor.AgentName {
 		command, events = cursor.Command(exe), cursor.Events
@@ -623,4 +603,26 @@ func colorEnabled() bool {
 	}
 	fi, err := os.Stdout.Stat()
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// configure applies the project's settings to an engine that will handle
+// agent events: step snapshots. A broken config file is logged and the
+// defaults are used.
+func configure(eng *engine.Engine) {
+	cfg, err := config.Load(eng.Store.Dir())
+	if err != nil {
+		eng.LogError(err)
+	}
+	eng.StepSnapshots = cfg.Snapshot == config.SnapshotStep
+}
+
+// warnTemporary warns when alog runs from npx's cache. Hooks and the Desktop
+// config keep the binary's full path, and npx may clear or move that cache,
+// which would leave them pointing at nothing.
+func warnTemporary(exe string) {
+	if !strings.Contains(filepath.ToSlash(exe), "/_npx/") {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "alog: warning: running from npx's cache, which npm may clear. The hooks would then stop working.")
+	fmt.Fprintln(os.Stderr, "alog: install it for good first (npm i -g alog-memory), then run alog install again.")
 }

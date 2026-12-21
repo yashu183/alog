@@ -11,7 +11,7 @@ import (
 
 // ErrHasCode means a forget would delete code snapshots, which only the engine
 // can do: it must also delete them from the shadow repo.
-var ErrHasCode = errors.New("this includes code snapshots: forget them with the project's alog (alog node forget in the repo, or the web view)")
+var ErrHasCode = errors.New("this includes code snapshots: forget them with the project's alog (Forget in alog web, run in the repo)")
 
 // CodeAt is where a session's next code turn goes: the node its last turn
 // created (empty before its first turn) and the branch it is bound to (empty

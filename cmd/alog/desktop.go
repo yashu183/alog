@@ -24,6 +24,7 @@ func cmdInstallDesktop(args []string, install bool) error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	warnTemporary(exe)
 	if *printOnly {
 		data, _ := json.MarshalIndent(map[string]any{"mcpServers": map[string]any{desktop.ServerName: desktop.Entry(exe)}}, "", "  ")
 		fmt.Println(string(data))

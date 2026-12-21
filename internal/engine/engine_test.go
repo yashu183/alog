@@ -328,63 +328,6 @@ func TestSecretsAreRedactedBeforeStorage(t *testing.T) {
 	}
 }
 
-func TestOnTurnEndAndSetExtracted(t *testing.T) {
-	h := newHarness(t)
-	var ended []string
-	h.eng.OnTurnEnd = func(hash string, n record.Note) { ended = append(ended, hash) }
-
-	h.send(event.Prompt, event.PromptPayload{Text: "first"})
-	h.send(event.Decision, event.DecisionPayload{What: "logged by the agent"})
-	h.send(event.TurnEnd, nil)
-	h.send(event.Prompt, event.PromptPayload{Text: "second"}) // a newer turn is open while we extract
-	if len(ended) != 1 {
-		t.Fatalf("OnTurnEnd calls = %v", ended)
-	}
-	first := ended[0]
-
-	inferred := []event.DecisionPayload{{What: "inferred one", Source: "model:test", Evidence: "because"}}
-	if err := h.eng.SetExtracted(first, "model:test", inferred); err != nil {
-		t.Fatal(err)
-	}
-	// Running again replaces the inferred decisions and keeps the agent's.
-	inferred = []event.DecisionPayload{{What: "inferred again", Source: "model:test"}}
-	if err := h.eng.SetExtracted(first, "model:test", inferred); err != nil {
-		t.Fatal(err)
-	}
-	e, err := h.eng.Repo.Entry(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := record.Parse(e.Note)
-	if n.Extracted != "model:test" || len(n.Decisions) != 2 || n.Decisions[0].What != "logged by the agent" || n.Decisions[1].What != "inferred again" {
-		t.Errorf("note = %+v", n)
-	}
-
-	// The open turn is untouched, and ending it doesn't overwrite the first.
-	h.send(event.TurnEnd, nil)
-	_, notes := h.log()
-	if len(notes[0].Decisions) != 0 || notes[0].Prompt != "second" {
-		t.Errorf("second turn = %+v", notes[0])
-	}
-
-	// Extracted decisions are in the event log, tagged with their turn.
-	events, _ := h.eng.Store.ReadEvents("s1")
-	count := 0
-	for _, ev := range events {
-		if ev.Kind == event.Decision && ev.Turn == 1 {
-			count++
-		}
-	}
-	if count != 3 { // the agent's own + one per SetExtracted run
-		t.Errorf("decision events for turn 1 = %d", count)
-	}
-
-	entries, _ := h.eng.Repo.Log(0)
-	if err := h.eng.SetExtracted(entries[len(entries)-1].Hash, "x", nil); err == nil { // the baseline
-		t.Error("extracting into a non-turn snapshot should fail")
-	}
-}
-
 func TestAgentMessageBecomesSummary(t *testing.T) {
 	h := newHarness(t)
 	h.send(event.Prompt, event.PromptPayload{Text: "x"})
@@ -529,20 +472,6 @@ func TestRewindAndUndo(t *testing.T) {
 	}
 	if read("main.go") != "package main // v3 unsaved\n" || read("pkg/new/file.go") != "package new\n" {
 		t.Errorf("undo didn't restore: main.go=%q", read("main.go"))
-	}
-}
-
-func TestInitForkRecordsOrigin(t *testing.T) {
-	requireGit(t)
-	dir := t.TempDir()
-	writeFile(t, dir, "a.txt", "a\n")
-	eng, err := engine.InitFork(dir, "/src/proj@abc1234")
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, _ := eng.Repo.Log(0)
-	if n := record.Parse(entries[0].Note); n.Kind != record.Baseline || n.ForkOf != "/src/proj@abc1234" {
-		t.Errorf("baseline = %+v", n)
 	}
 }
 

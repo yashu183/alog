@@ -26,7 +26,7 @@ func newSession(t *testing.T) *session {
 	s.srv = mcp.Server{Version: "test", Instructions: Instructions, Tools: Tools(s.home, func(u string) error {
 		s.opened = append(s.opened, u)
 		return nil
-	}, nil)}
+	})}
 	return s
 }
 

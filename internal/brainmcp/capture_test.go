@@ -1,9 +1,10 @@
 package brainmcp
 
 import (
-	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -11,31 +12,16 @@ import (
 	"alog/internal/mcp"
 )
 
-// captured is a session with a graph, a chat key, and a fake local model that
-// proposes what the test sets and records each checkpoint it reads.
+// captured is a Desktop chat with a graph and a chat key. alog never adds
+// decisions by itself: only the chat's decide calls record them.
 type captured struct {
 	*session
 	home, key string
-	propose   []string
-
-	mu   sync.Mutex
-	read chan string // checkpoint ids the model read
 }
 
 func newCaptured(t *testing.T) *captured {
-	c := &captured{session: &session{t: t}, home: t.TempDir(), read: make(chan string, 10)}
-	suggest := func(ctx context.Context, s *brain.Space, gid, nid string) ([]brain.Suggestion, error) {
-		c.mu.Lock()
-		var list []brain.Suggestion
-		for _, p := range c.propose {
-			list = append(list, brain.Suggestion{Choice: brain.Choice{Choice: p}, Source: "model:test"})
-		}
-		c.mu.Unlock()
-		got, err := s.Suggest(gid, nid, list)
-		c.read <- nid
-		return got, err
-	}
-	c.srv = mcp.Server{Version: "test", Instructions: Instructions, Tools: Tools(c.home, func(string) error { return nil }, suggest)}
+	c := &captured{session: &session{t: t}, home: t.TempDir()}
+	c.srv = mcp.Server{Version: "test", Instructions: Instructions, Tools: Tools(c.home, func(string) error { return nil })}
 	text := c.ok("new_graph", map[string]any{"space": "Startup ideas", "name": "Scheduling SaaS"})
 	c.key = keyRe.FindStringSubmatch(text)[1]
 	return c
@@ -80,16 +66,6 @@ func (c *captured) count(kind brain.Kind) int {
 	return n
 }
 
-// modelRead waits for the model to read a checkpoint, or reports it didn't.
-func (c *captured) modelRead() bool {
-	select {
-	case <-c.read:
-		return true
-	case <-time.After(500 * time.Millisecond):
-		return false
-	}
-}
-
 func TestRepeatingADecisionSavesNothing(t *testing.T) {
 	c := newCaptured(t)
 	first := c.decide("Charge $49 per practitioner per month, minimum 2", "title", "Pricing: per practitioner")
@@ -106,26 +82,18 @@ func TestRepeatingADecisionSavesNothing(t *testing.T) {
 
 // The conversation goes back over a decision without changing it. If the
 // agent records it again in other words, or summarises it, nothing new is
-// decided and the model isn't asked.
+// decided.
 func TestDiscussingADecisionDoesntRecordItAgain(t *testing.T) {
 	c := newCaptured(t)
 	c.decide("Target small physiotherapy clinics with 2-10 practitioners", "title", "Audience: physio clinics")
-	c.propose = []string{"Target small physiotherapy clinics with 2-10 practitioners"}
 
 	out := c.decide("Keep targeting small physiotherapy clinics with 2-10 practitioners")
 	if !strings.Contains(out, "Already recorded") {
 		t.Fatalf("a restated decision was recorded again: %s", out)
 	}
 	c.checkpoint("Audience check", "We went over the audience again: small physiotherapy clinics with 2-10 practitioners still fit best.")
-	if c.modelRead() {
-		t.Error("the agent records its decisions itself: the model shouldn't be asked to find them again")
-	}
-	s, g, _ := c.graph()
 	if n := c.count(brain.Decision); n != 1 {
 		t.Fatalf("%d decisions, want 1", n)
-	}
-	if sugg, _ := s.Suggestions(g.ID); len(sugg) != 0 {
-		t.Fatalf("suggestions: %+v", sugg)
 	}
 }
 
@@ -182,86 +150,21 @@ func TestRevisingADecisionKeepsTheOldOneAsHistory(t *testing.T) {
 	}
 }
 
-// Options and questions are a checkpoint. The model reads it, but what it
-// proposes stays a suggestion: no decision node appears by itself.
-func TestBrainstormingRecordsNoDecision(t *testing.T) {
+// Options and questions are a checkpoint, and a checkpoint is only a
+// checkpoint: alog doesn't read decisions out of it (the suggested-decisions
+// feature is gone), so no decision node appears by itself.
+func TestACheckpointAddsNoDecisions(t *testing.T) {
 	c := newCaptured(t)
-	c.propose = []string{"Maybe target dentists or physiotherapists"}
 	c.checkpoint("Audience options", "Options so far: solo trainers, dentists, physiotherapy clinics. Dentists might pay more.",
 		"Which segment has the most pain?", "What would clinics pay?")
-	if !c.modelRead() {
-		t.Fatal("the model should read a checkpoint when the agent recorded no decisions")
-	}
-	if n := c.count(brain.Decision); n != 0 {
-		t.Fatalf("brainstorming made %d decisions", n)
-	}
-	if n := c.count(brain.Idea); n != 1 {
-		t.Fatalf("%d checkpoints, want 1", n)
-	}
-}
-
-// A checkpoint summing up decisions stays one checkpoint: no decision node,
-// and no suggestion repeating what's recorded.
-func TestACheckpointDoesntDuplicateDecisions(t *testing.T) {
-	c := newCaptured(t)
 	c.decide("Target small physiotherapy clinics with 2-10 practitioners", "title", "Audience")
-	c.decide("$49 per practitioner per month, minimum 2", "title", "Pricing")
-	c.propose = []string{
-		"Target small physiotherapy clinics with 2-10 practitioners",
-		"$49 per practitioner per month, minimum 2",
-		"Building a booking SaaS from scratch",
-	}
-	c.checkpoint("Plan after pivot", "Booking SaaS for small physio clinics (2-10 practitioners). $49 per practitioner per month, minimum 2.")
-	if c.modelRead() {
-		t.Error("the model was asked about a checkpoint that only sums up recorded decisions")
-	}
-	// A later checkpoint with nothing decided in between is read, and its
-	// repeats of recorded decisions are dropped.
-	c.checkpoint("Next steps", "Interview 10 clinics. Clinics at $49 per practitioner per month, minimum 2.")
-	if !c.modelRead() {
-		t.Fatal("the model should read a checkpoint after which nothing was decided")
+	c.checkpoint("Plan after pivot", "Booking SaaS for small physio clinics (2-10 practitioners). We decided on $49 per practitioner per month.")
+	time.Sleep(100 * time.Millisecond) // nothing runs in the background any more
+	if c.count(brain.Decision) != 1 || c.count(brain.Idea) != 2 {
+		t.Fatalf("%d decisions and %d checkpoints, want 1 and 2", c.count(brain.Decision), c.count(brain.Idea))
 	}
 	s, g, _ := c.graph()
-	sugg, _ := s.Suggestions(g.ID)
-	if len(sugg) != 1 || sugg[0].Choice.Choice != "Building a booking SaaS from scratch" {
-		t.Fatalf("suggestions: %+v", sugg)
-	}
-	if c.count(brain.Decision) != 2 || c.count(brain.Idea) != 2 {
-		t.Fatalf("%d decisions and %d checkpoints, want 2 and 2", c.count(brain.Decision), c.count(brain.Idea))
-	}
-}
-
-// Decisions found after a checkpoint join the graph without the user, and the
-// chat goes on saving after them. With confirm set, they wait instead.
-func TestFoundDecisionsAreAddedAtOnce(t *testing.T) {
-	for _, wait := range []bool{false, true} {
-		home := t.TempDir()
-		find := func(ctx context.Context, s *brain.Space, gid, nid string) ([]brain.Suggestion, error) {
-			return s.Suggest(gid, nid, []brain.Suggestion{{Choice: brain.Choice{Choice: "Use TOML for config"}, Source: "model:test"}})
-		}
-		accept := Accept(find, func(*brain.Space) bool { return wait })
-		s, _ := brain.NewSpace(home, "Claude Code")
-		g, _ := s.NewGraph("pgbak", "")
-		key, _ := s.IssueKey(g.ID, "", "claude-code")
-		cp, _ := s.AddAs(g.ID, key, brain.Node{Title: "Config", Summary: "TOML, no secrets"})
-
-		left, err := accept(context.Background(), s, g.ID, cp.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pending, _ := s.Suggestions(g.ID)
-		nodes, _ := s.Nodes(g.ID)
-		if wait {
-			if len(left) != 1 || len(pending) != 1 || len(nodes) != 1 {
-				t.Fatalf("confirm on: left %d, pending %d, nodes %d", len(left), len(pending), len(nodes))
-			}
-			continue
-		}
-		if len(left) != 0 || len(pending) != 0 || len(nodes) != 2 {
-			t.Fatalf("auto: left %d, pending %d, nodes %d", len(left), len(pending), len(nodes))
-		}
-		if _, err := s.AddAs(g.ID, key, brain.Node{Title: "Errors", Summary: "tag by stage"}); err != nil {
-			t.Fatalf("the chat stopped saving after the auto decision: %v", err)
-		}
+	if _, err := os.Stat(filepath.Join(s.Dir, "graphs", g.ID, "suggestions.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("suggestions.json: %v", err)
 	}
 }

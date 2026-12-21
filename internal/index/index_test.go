@@ -96,17 +96,6 @@ func TestIndexStaysCurrent(t *testing.T) {
 		t.Fatalf("after a new turn: %+v", idx.Items[0].Note)
 	}
 
-	// A note changed later (as extraction does) is picked up.
-	first := idx.Items[1].Hash
-	err := p.eng.SetExtracted(first, "model:test", []event.DecisionPayload{{What: "In-memory counters", Source: "model:test"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	idx = p.load()
-	if got := idx.Items[1].Note.Decisions; len(got) != 2 || got[1].What != "In-memory counters" {
-		t.Errorf("changed note not refreshed: %+v", got)
-	}
-
 	// A broken cache is rebuilt.
 	if err := os.WriteFile(filepath.Join(p.eng.Store.Dir(), index.FileName), []byte("{oops"), 0o644); err != nil {
 		t.Fatal(err)

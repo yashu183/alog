@@ -24,9 +24,6 @@ type Engine struct {
 	Store store.Store
 	Repo  shadow.Repo
 	Now   func() time.Time
-	// OnTurnEnd, if set, is called after a turn is snapshotted, with the
-	// snapshot's hash and its record. It runs while the project lock is held.
-	OnTurnEnd func(hash string, n record.Note)
 	// StepSnapshots snapshots after every tool call that may change files
 	// (config "snapshot": "step"), on a side ref per turn.
 	StepSnapshots bool
@@ -46,11 +43,7 @@ Alog-Kind: gap
 `
 
 // Init sets up alog in root and records a baseline snapshot. Safe to run twice.
-func Init(root string) (*Engine, error) { return InitFork(root, "") }
-
-// InitFork is Init for a project created by `alog fork`: the baseline records
-// where it came from ("<project dir>@<snapshot>").
-func InitFork(root, forkOf string) (*Engine, error) {
+func Init(root string) (*Engine, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -73,10 +66,7 @@ func InitFork(root, forkOf string) (*Engine, error) {
 	e := &Engine{Store: st, Repo: repo, Now: time.Now}
 	if !repo.HasHead() {
 		msg := "alog baseline\n\nSnapshot of the project when alog was initialised.\n\nAlog-Kind: baseline\n"
-		if forkOf != "" {
-			msg = "alog baseline (fork)\n\nForked from " + forkOf + ".\n\nAlog-Kind: baseline\nAlog-Fork-Of: " + oneLine(forkOf) + "\n"
-		}
-		note := record.Note{Kind: record.Baseline, EndedAt: e.Now().UTC(), GitAfter: e.gitRef(), ForkOf: forkOf}
+		note := record.Note{Kind: record.Baseline, EndedAt: e.Now().UTC(), GitAfter: e.gitRef()}
 		if _, err := e.commit(msg, alogAuthor, true, note); err != nil {
 			return nil, err
 		}
@@ -274,82 +264,7 @@ func (e *Engine) finishTurn(s *store.SessionState, summary string, ts time.Time,
 	if err != nil || hash == "" {
 		return err
 	}
-	linkErr := e.linkTurn(s, hash, n) // a graph problem never loses the snapshot
-	if e.OnTurnEnd != nil {
-		e.OnTurnEnd(hash, n)
-	}
-	return linkErr
-}
-
-// SetExtracted replaces the inferred decisions on the turn snapshotted as hash
-// with ds, keeping the ones the agent logged itself, and records which
-// extractor ran. Each new decision is also appended to the event log.
-func (e *Engine) SetExtracted(hash, extractor string, ds []event.DecisionPayload) error {
-	return e.SetExtractedTurn(hash, record.Note{}, extractor, ds)
-}
-
-// SetExtractedTurn is SetExtracted for a turn whose record was read earlier
-// (n). If a forget rewrote the history meanwhile, the turn is found again by
-// its session and number. If it was forgotten, there is nothing to save.
-func (e *Engine) SetExtractedTurn(hash string, n record.Note, extractor string, ds []event.DecisionPayload) error {
-	unlock, err := e.Store.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	entry, err := e.Repo.Entry(hash)
-	if err != nil && n.Session != "" && n.Turn > 0 {
-		found, ferr := e.findTurn(n.Session, n.Turn)
-		if ferr != nil || found == nil {
-			return ferr
-		}
-		entry, hash, err = *found, found.Hash, nil
-	}
-	if err != nil {
-		return err
-	}
-	n = record.Parse(entry.Note)
-	if n.Kind != record.Turn {
-		return fmt.Errorf("%s is not an agent turn", shortHash(hash))
-	}
-	var kept []event.DecisionPayload
-	for _, d := range n.Decisions {
-		if !d.Inferred() {
-			kept = append(kept, d)
-		}
-	}
-	n.Decisions = append(kept, ds...)
-	n.Extracted = extractor
-	if err := e.setNote(hash, n); err != nil {
-		return err
-	}
-
-	for _, d := range ds {
-		payload, err := json.Marshal(d)
-		if err != nil {
-			return err
-		}
-		ev := event.Event{Agent: n.Agent, Session: n.Session, Turn: n.Turn, Kind: event.Decision, Payload: payload}
-		if err := ev.Normalize(e.Now()); err != nil {
-			return err
-		}
-		if err := e.Store.AppendEvent(ev); err != nil {
-			return err
-		}
-	}
-
-	// Keep the session's copy of its last turn in step, so a later late
-	// decision event doesn't overwrite these.
-	s, err := e.Store.LoadSession(n.Session)
-	if err != nil {
-		return err
-	}
-	if s.LastCommit == hash {
-		s.Last = n
-		return e.Store.SaveSession(s)
-	}
-	return nil
+	return e.linkTurn(s, hash, n) // a graph problem never loses the snapshot
 }
 
 // findTurn finds a session's turn in the history, or nil if it isn't there.

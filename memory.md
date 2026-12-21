@@ -689,3 +689,204 @@ My design calls (details in DESIGN.md, "Memory graph"):
 - User decisions: Explore on a graph captured from Claude Code opens a Claude Code session, tracked on the explored branch of the same graph. Desktop-made graphs still open a Desktop chat. The duplicate graph must never be created.
 - The capture hook adopts a known chat key from a session's first prompt. A turn where Claude saved with alog's checkpoint, decide or new_graph tools isn't captured again.
 - The Code link uses the session's folder when it still exists, else no folder (scratch workspaces are deleted with their session). Whether Claude Desktop accepts claude://code/new with no folder is unverified.
+
+## 2026-12-09 — Manual decision points: plan approved, phase 1 built
+
+- Approved plan (feature/manual-checkpoints): auto and manual modes, point nodes holding the full decision snapshot, alog-owned delta merge and placement (additions → child, changes → superseding sibling), deterministic drift, Git feature branches kept apart from graph branches.
+- User answers: points live in a separate decision graph in projects. On drift the current chat moves to the new branch automatically and is told, with no second confirmation. A SessionStart hook gives Claude Code sessions their folder's decision-graph key. Code snapshots continue in manual mode. Old "heuristic" configs load as auto with a one-time warning. Drift = a foundation decision changed, or at least half the decisions (and at least 3) changed. AutoDecide removal accepted. Git feature branches carry uncommitted changes.
+- Phase 1 done: `mode` in ~/.alog/config.json (default auto, only the home config), `alog mode [auto|manual]` with the restart notice. The setting has no effect yet.
+- Removed suggested decisions (brain/suggest.go, brainmcp/suggest.go with AutoDecide, extract/checkpoint.go, web routes and panel, extract.confirm). Shared helpers moved to brain/decisions.go. Forget deletes a leftover suggestions.json.
+- Removed the heuristic extractor. Sentence splitting moved to extract/sentences.go. auto without a model now returns ErrNoModel and the turn stays unextracted (background runs don't log it).
+- Auto-mode change beyond the approved removals: none. Capture never used suggestions.
+
+## 2026-12-09 — Manual decision points: phase 2 (point core) built
+
+- brain/points.go: `point` nodes (schema 1, decisions with stable d… ids and a foundation flag, open questions with q… ids, supersedes) and `SavePoint(gid, key, PointDelta)`.
+- Placement is alog's: no change → nothing written; first point; additions or question changes → child; any decision modified or removed → superseding sibling (a new root when the first point changes).
+- Writes reuse the branch machinery: `moveTo` (addOn now calls it) moves a tip down or sideways with the same pending-chat recovery. Format 3 is marked only when a point is written (markFormat takes the version).
+- Retry rule: a stale base is refused unless the delta changes nothing against the current point (then "unchanged"), so a repeated save never makes a second point.
+- Question-only changes make a child, never a replacement (they are progress, not changed decisions). Title or summary changes alone don't make a point.
+- Known gap: a save stopped right after the node file is written leaves that point orphaned (on no branch). The retry writes a fresh one. Same as any interrupted write today.
+
+## 2026-12-09 — Manual decision points: phase 3 (drift) built
+
+- `DetectDrift`: a foundation decision modified or removed, or ≥ half of the decisions and ≥ 3 modified or removed (DriftMinChanged).
+- `PointDelta.Intent`: continue (default, alog decides), replace (sibling on this branch even on drift), alternative (always a new branch).
+- On drift alog starts a live branch at the current point's parent (history via "drift" or "alternative"), writes the point, binds the chat, one commit. Nothing else moves. No second confirmation (user adjustment A).
+- moveTo's pending chats now take an explicit From, so a chat can move from its old tip on another branch.
+- Branch name: the asked name, else "Topic: choice" of the changed foundation decision.
+
+## 2026-12-09 — Manual decision points: phase 4 (integrations) built
+
+- The phase 1–3 work had been stashed ("manual feat"). It was restored with `git stash apply`, so the stash is still there as a backup.
+- MCP: `brainmcp.ToolsFor(home, open, mode)` and `InstructionsForMode(mode)`. In manual mode, checkpoint takes the delta and decide and log_decision are hidden. `cmd/alog/mcp.go` builds the server through `mcpServer(home, root, mode)`.
+- Instructions: foundation only for audience and core premise. replace and alternative only on the user's explicit words. Desktop offers in text, Claude Code through AskUserQuestion.
+- Hooks: manual mode skips capture and per-turn extraction (`configure` sets OnTurnEnd to nil), and code snapshots continue. SessionStart prints hookSpecificOutput.additionalContext with the key and context (`capture.StartManual`).
+- Decision graph: "Decisions" in the home space named after the folder, never in `.alog/brain`. `~/.alog/decision-graphs.json` maps folders to graphs and sessions to keys. Scratch folders get no key.
+- E2E tests in `cmd/alog/manual_test.go` drive cmdHook with real hook JSON and the MCP server over JSON-RPC as claude-code and claude-ai.
+- Not verified live: the clientInfo name of Desktop's Code tab (assumed claude-code), AskUserQuestion behaviour, and SessionStart additionalContext reaching the model.
+
+## 2026-12-09 — Same-direction catch-up for points
+
+- `CatchUpError`: a bound chat behind its own open branch's latest point gets its tip moved there, with no write besides chats.json and the delta not applied. MCP replies with the latest context, and Claude must resend against it.
+- Also covers a chat started on an empty graph (unrecorded graph, or a recorded one with a single branch).
+- Never for unbound chats on other lines, parked, abandoned or retired chats, across branches or drift, or when the tip isn't a point.
+- Tests: brain/catchup_test.go (child, replacement without bringing back $15 or Stack, empty graph, branch switch, drift, refusals, 6 concurrent sessions) and cmd/alog TestManualTwoSessionsCatchUp end to end.
+
+## 2026-12-09 — Manual decision points: phase 5 (web view) built
+
+- Points get their own rendering in alog web: ◈ cards with counts, a dashed orange "replaced by" arrow and a dotted purple "new direction from" arrow beside the tree edges, replaced points drawn as history.
+- New node field `branched_from` (set by SavePoint on drift and alternative), because a drift point's parent is the old point's parent and doesn't say which sibling it left. It's in the fingerprint like `supersedes`.
+- The node API's `point` view (internal/web/points.go) diffs each point against its predecessor: supersedes, then branched_from, then the parent point. It gives new, changed (with was) and same decisions, removed decisions, resolved questions, per-decision history along the line, and the drift reason recomputed with DetectDrift.
+- Points have no Edit button. Record a decision and Pin a note are hidden at a point head, and the web API refuses them after a point (409), since a non-point tip would hide the point from the next checkpoint.
+- The existing graph view, list view and auto-mode nodes are unchanged. Tests in internal/web/points_test.go, plus BranchedFrom assertions in brain/drift_test.go.
+- Follow-up after review: several branches ending at one node show as one "⎇ N branches" label (names in the tooltip and in the details pane), a replaced point's own leaf line (implicit or derived, parked or abandoned) gets no branch label and is listed as history, and a new direction's card says which point it departed from.
+- Open question for the user: whether an audience (foundation) change should drift by default or only on request.
+
+## 2026-12-10 — Changes merge into a copy of the decision's origin (user's sketch)
+
+- The user drew it: a change to a decision from point 1 makes a copy of 1, under 1, with the change and every later point merged in, giving one checkpoint.
+- SavePoint: a modify or remove places the new point under the point where the earliest changed decision was first set (`decisionOrigin`), with `supersedes` = the current point. A decision first set in the current point gives a plain child.
+- `derive` skips leaves superseded by a copy, so merges never add branches. The demo's checkpoints now give exactly 3 branches (main, agencies drift, flat price alternative). Extra branches in the user's review came from Make active and Explore clicks in the web view.
+- Wording is "merged" / "merged into" / "copy of" in the MCP reply and the web view (badge on every merged point, not only the last).
+- Tests: brain TestAChangeMergesEverythingSinceTheOrigin, TestTheDemoHasThreeBranches, TestAChangeOfTheCurrentPointFollowsIt, web TestPointViewOfADeepMerge, plus updated replacement tests.
+- Head card style: green left border, full green border when opened.
+
+## 2026-12-10 — No foundation, no drift: branches only on request
+
+- User: "Dont have anything called foundation. If user says keep as an alternative - fine. create new branch." An audience change is just another decision.
+- Removed `Foundation` from decisions and the MCP schema, `DetectDrift`, `Drift`, `DriftMinChanged`, and the node field `branched_from`. Every change, however big, is a copy + merge.
+- `intent: "alternative"` is the only thing that branches. It now forks at the current point (a child of it, on a new live branch), not at its parent, so no dotted "new direction" line is needed: the fork is a solid edge. `intent: "replace"` from older clients is accepted as a plain change.
+- Web: the purple "new direction" arrow, the foundation badge and the drift text are gone. The only dotted arrow left means "merged into".
+- Demo now has 2 branches (main, Flat agency price). Tests: brain/alternative_test.go (replaces drift_test.go), TestTheDemoHasTwoBranches, updated web and cmd/alog tests.
+- Next, awaiting the user's go: asides (a topic change for learning stays on a side branch) and sibling options (Claude suggests two things, two sibling points).
+
+## 2026-12-10 — Side topics and options beside the line
+
+- User: a topic change to learn something (".NET multi-tenant, then explain vertical slicing") should stay aside, and when Claude suggests two things they should be 2 sibling nodes. Both saved only when the user asks, like everything else.
+- Aside: new node kind `aside` (title and summary, no decisions), `intent: "aside"`, a child of the chat's tip. Nothing moves. Immutable, SavePoint only.
+- Options: `options` (2 to 6, sent alone) become complete option points (`option: true`, decisions by agent) under the current point. Nothing moves. `pick` moves the chat and its branch onto one (`advance`, split out of `moveTo`), and changes sent with it apply after.
+- `derive` skips asides and unpicked options as leaves (`sideNode`), so neither is a branch. The context lists the current point's open options (with ids and what they add or change) and asides.
+- Web: dimmed dashed cards, "option", "option · picked" and "side topic" badges, an option status in the point view (open or picked, a branch tip counts as picked). Display choice made by me (user didn't pick): dimmed on the canvas.
+- Tests: brain/sides_test.go, web TestOptionAndAsideViews, cmd/alog TestManualAsideAndOptions. A mutation of the derive rule fails both brain tests.
+
+## 2026-12-10 — Phase 6 dropped: alog never touches the project's git repo
+
+- User: "Alog should not do anything to the current git repo." Phase 6 (`alog code branch create|list|switch`, a wrapper around git feature branches) is dropped, and so is the automatic per-git-branch alternative. Phase 7 (docs and full checks) remains.
+- Today alog only reads the project repo (`shadow.ProjectHead`: current branch and HEAD). Snapshots live in a separate bare shadow repo.
+- Flagged to the user: "Continue here" / "Make active" on a code node can write the project's files back to a snapshot (`shadow.Restore`, after a confirmation). It changes work-tree files, not git refs or commits. User decided to leave it as is.
+
+## 2026-12-10 — Always offer a checkpoint, and no "use alog" anywhere
+
+- User: Claude should always show the options (checkpoint or skip), not "may". In no surface should the user have to say "use alog" or start a graph.
+- User's choices: offer when something moved (a decision settled, changed or dropped, options or a proposal, an open question, a side topic), not after every reply. In Claude Code, a clickable AskUserQuestion ("Checkpoint" / "Skip"). Desktop chat has no such tool: a last line "alog: Checkpoint · Skip".
+- Claude Code: the UserPromptSubmit hook now adds a one-line reminder in manual mode (`capture.ManualReminder`), since session-start instructions fade.
+- No folder (Desktop Code tab scratch, home) and new Desktop chats: user's option b. Nothing is created until the user confirms a checkpoint. Then `checkpoint` with no key and `graph` (a name) starts the graph in the "Chats" space and returns the key (`startUnkeyed`). Claude no longer calls spaces/new_graph for this.
+- Desktop chat has no hooks, so the MCP instructions are the only lever. Suggested a backup line in Claude Desktop's personal preferences.
+- Tests: updated TestManualClaudeCodeTerminal, TestManualDesktopCodeTab (keyless first checkpoint), TestManualDesktopChat.
+
+## 2026-12-10 — The alog skill ships as a local plugin
+
+- Claude Desktop's Plugins page has no upload, and it doesn't list loose skills in `~/.claude/skills`. It lists Claude Code plugins installed from marketplaces (Taste skill came from the GitHub marketplace Leonxlnx/taste-skill, cached in `~/.claude/plugins/cache`).
+- So the skill moved from `skill.md` to `plugin/skills/alog-memory/SKILL.md`, with `plugin/.claude-plugin/plugin.json` and a repo marketplace `.claude-plugin/marketplace.json` (marketplace "alog", plugin "alog"). `claude plugin validate` passes.
+- Install: `claude plugin marketplace add <repo>` then `claude plugin install alog@alog`, restart Desktop. Not yet confirmed that Desktop's Chat tab loads it.
+- The skill is manual mode: offer "alog: Checkpoint · Skip" in Desktop chat (AskUserQuestion in Claude Code), keyless first checkpoint with `graph`, deltas only.
+
+## 2026-12-11 — Folder graphs are made at the first checkpoint, and the question says alog
+
+- User: running Claude Code in any folder made an empty space and "Decisions" graph (e.g. bind_tools_poc, 0 nodes). Make it only at the first checkpoint.
+- SessionStart no longer makes anything. A folder without a graph gets no key, only its folder and session id (`agent-session`). The first confirmed checkpoint sends `folder` and `session`. `capture.FolderKey` makes the graph, issues the key and records it for the session, so a resume keeps it. Later sessions get keys at the start as before.
+- User: the Code tab's question should show who asks. AskUserQuestion now uses header "alog" and question "alog: save a checkpoint?" (instructions, per-prompt reminder and skill).
+- Checkpoint errors after a keyless start now always carry the new key (`checkpointError`).
+- Tests: TestManualFolderGraphAtFirstCheckpoint, `seedFolder` for tests that need a key at the start.
+
+## 2026-12-11 — Web URLs are plain paths
+
+- User: remove the `#` from web URLs (e.g. `/#/g/chats/g7e13f410` is now `/g/chats/g7e13f410`).
+- The page routes with the History API (`go`, `popstate`, one click handler for in-page links). The server serves index.html for `/g`, `/g/…`, `/s/…`, `/q/…`, `/why/…` (`pages`), and asset links are absolute.
+- Old `#/…` links still work: the page turns them into paths on load. `alog web` prints `/g`, and the VS Code extension opens paths.
+- Tests: web TestAppPathsServeThePage, extension tests updated. Checked in headless Chrome on the user's 7070 server.
+
+## 2026-12-11 — A coloured legend, and magenta options
+
+- User: the legend's icons had no colour, and options (blue) looked like the line and decision points. Mocked in `.preview-first/legend-colors` (v2), user chose option B.
+- The legend is now three rows (Points, Lines, Branches), each key a small sample in its canvas colour: green head, blue path and points, grey dashed other lines, amber merges, branch pills.
+- New theme tokens `--opt` / `--opt-soft` (magenta, light and dark). An open option has a magenta dashed card edge, pill and line to it (`isOpenOption`, `gn-opt`, `line opt`). A picked option keeps a magenta pill but sits on the line normally.
+- `/g` in URLs kept for now: the user hasn't decided on renaming it to `/memory`.
+
+## 2026-12-14 — A copy and its original are marked on the canvas
+
+- User: a point that's a copy (a change copied the point where the decision was set and merged the rest) should be evident on the card, like "merged" is, with the original marked too, and no labels or rails. Mocked in `.preview-first/copy-marker` (v1 to v6), user chose D + G.
+- The original and its copy share an amber top edge: dashed on the original (`gn-copysrc`), solid on the copy (`gn-copy`). `isCopy` = a point with `supersedes`, `isCopySource` = the copy's parent.
+- Selection is a ring outside the card (outline, offset 3px), so the card keeps its own border. Green ring for the selected head, blue for other cards.
+- The head's left edge is blue like any point (user disliked green inside green). The head is still marked by its green ◉ dot and branch pill.
+- Legend: head (◉), selected head, original → copy, merged added or shortened.
+- Follow-up: decision points lost their blue left edge (user: the ◈ icon already marks a point). Only merged points keep a left edge (dashed amber). The legend's "decision point" key is the ◈ icon.
+- Arrowheads follow the line: the curve leaves the parent along the layout axis but arrives along the line's real direction (`curve()` in gcanvas.js), so a dragged card's arrow tilts with the line instead of staying square to the card.
+- Cards now have one icon, inline at the start of the title, so the second title line and the meta line use the full width (mock `.preview-first/card-gutter`, user chose B). The ● line dot is gone. The icon's colour carries the state: green on the head, blue on the path, grey off it. A point off the path is a hollow ◇.
+- Merged points no longer have an amber left edge, because it looked like the copy pair's amber top edges. A merged card gets a faint amber diagonal hatch, and its icon is git's merge glyph (an SVG, `mergeIcon()` in gcanvas.js). Amber edges now mean only "copy".
+- Lines can be adjusted. Hover a line to see its handles: drag the middle dot to bend the line (the dot is filled once bent), drag an end dot to move that end to another side of its card (nearest of top, right, bottom, left), and double-click a dot to reset it. The ↺ Tidy button resets lines along with cards. This is kept per graph and layout in localStorage (`alog.gedge.<space>/<graph>.<dir>`), like card positions. Nothing goes into the graph. In the code: `curve`, `bezier`, `port` and `sideAt` in gcanvas.js. A bend moves both control points by 4/3 of the drag, so the curve's middle follows the pointer exactly.
+- Every chip on a card (branch tip pills, then point badges like "merged" or "option") now sits in one row on the top-right corner (`.gn-chips`). Before, branch pills were top-left and badges bottom-right.
+- The graph view switch is now Split and Full only. List was removed (an empty graph still shows its "Empty" message). Both views draw top to bottom ("TB"), so they share dragged card and line positions. Positions dragged in the old left-to-right split layout are not used.
+- The alog-memory skill loads only when needed, not in every chat (user decision). Its description names the chats that should load it: comparisons, weighing a choice, planning, brainstorming, design, a draft shaped over several turns, and alog context or a checkpoint mention. It also names the chats that should not: quick facts, one-off tasks, casual chat, plain code fixes. Desktop Chat has no hooks, so this description is the only trigger. Rebuilt zip: ~/Downloads/alog-memory.zip.
+- Desktop Chat offer is now clickable when possible: the skill tells Claude to use its clickable-choices tool (e.g. `ask_user_input`) with "alog: save a checkpoint?" and options Checkpoint / Skip. Only without such a tool does it fall back to the text line "alog: Checkpoint · Skip". Re-upload the zip to apply.
+- Desktop Chat test (Dec 16): the description-only trigger missed three discussion chats. "Let's have a chat about…" hit the old "casual chat" exclusion, "I want to go with Pool" (a stated decision) was not a listed trigger, and "S24 or S25?" went straight to web search. The description now drops "casual chat", adds stated decisions, "should I" and "let's have a chat about", and runs "load this before answering". It is still Claude's judgement. The reliable add-on is a conditional personal-preference line (only for decision chats), so it does not load everywhere.
+- A changed decision card shows what actually changed (`wasRows` in points.js). The old choice is struck out only if the choice changed. Otherwise it shows the old decider ("was agent proposed"), the old reason ("why was …") or the old topic. New rejected options get "(new)". Found when the phone chat turned Claude's S25 pick into the user's decision and the card read "was ~~Galaxy S25~~".
+- When the user takes up the agent's proposal unchanged (same topic and choice, by agent → user), the decision is "accepted", not "changed" (`changeKind` in internal/web/points.go). The card shows only the green "you confirmed" badge (renamed from "you accepted" at the user's request), with no "was agent proposed" row. A new reason or new rejected options still show as "why was …" and "(new)". History lists a new version only when the choice or topic changes, not for a new reason.
+
+## 2026-12-16 — Memory browser by where you worked
+
+- The Memory tab is a browser: three folders (Desktop Chat, Code tab, Terminal), then spaces, then graphs, with a breadcrumb and an Icons/List switch (remembered in `alog.mview`). URLs are `/g`, `/g?in=<surface>` and `/g?in=<surface>&s=<space>`, and graphs stay `/g/<space>/<graph>`. Mocked in `.preview-first/memory-browser` (v4 approved).
+- Nodes now record `surface` ("terminal" or "code-tab") from `CLAUDE_CODE_ENTRYPOINT` (`cli` is the terminal, anything else the Code tab), via `brain.EnvSurface()` in brainmcp and capture. `source` is unchanged, because chats are matched on it. Older Claude Code nodes count as Terminal. Nodes alog wrote itself (web, cli, model) say nothing.
+- `/api/spaces` gives each graph `surfaces` and `updated`, and each space `surfaces` and `folder` (from the folder index, `capture.FolderSpaces`). A graph with no telling nodes is the Terminal's in a folder or repo space, and Desktop Chat's otherwise. A space shows in every folder its graphs belong to.
+- Icons: a folder with the source's symbol centred on its front face, and the three-dot graph icon with a centred middle node (user rejected the tiny-canvas icon). They're built with createElementNS, because graph.js must never inject HTML (a test checks this).
+- Not verified yet: whether Claude Code passes CLAUDE_CODE_ENTRYPOINT to MCP servers. If it doesn't, Code tab checkpoints show under Terminal.
+- Timeline tab: same idea (source → project → sessions → turns) is mocked but deferred. The user wants to refine sessions vs chats first.
+
+## 2026-12-17 — Timeline browser, every repo's timeline
+
+- The Timeline tab opens `/t`, with the same folders as Memory. Desktop Chat is dimmed ("no turn timeline"). Code tab and Terminal list projects with sessions and turns. Projects are filed under Terminal for now, because turns don't record a surface yet.
+- `GET /api/projects` lists this server's project plus every folder in the decision-graph index that has an `.alog` timeline. Timeline APIs (`log`, `show`, `patch`, `search`, `why`) take `?p=<root>`, but only a root from that list, never any other path (tested). The client keeps `?p=` on every timeline link and call (`withP` in app.js).
+- A project's turn list has the breadcrumb Timeline › Terminal › project. Sessions vs chats inside a project is still unrefined (deferred by the user).
+- The Code tab icon's brackets are centred in its window. Tiles no longer have a tooltip repeating their name.
+- 2026-12-17: Timeline has a sessions level, per the user. Project → sessions (each named by its first prompt, with "N turns · ago", newest first, plus an "All turns" tile) → that session's turns. URLs are `/t?in=terminal&p=<root>` for the sessions and `/?sn=<session>` (plus `&p=` for another repo) for one session's turns. `withP` keeps `sn` on page links but not API calls. Sessions are grouped client-side from `/api/log`.
+- 2026-12-17: Web paths renamed, per the user. `/timeline` (was `/t`) and `/memory`, `/memory?in=…&s=…`, `/memory/<space>/<graph>[/<node>]` (was `/g…`). Old `/t` and `/g…` links still load: route() rewrites them in place.
+
+## 2026-12-17 — CLI cleanup
+
+- Removed, per the user: `alog run`, `fork`, `extract` (and the background extraction after every turn: engine.OnTurnEnd, SetExtracted), `tree`, `node`, `open`. The web page and chat tools cover the graph commands. Old records with `fork_of` or inferred decisions still display.
+- `alog --help` is grouped: Project history, Memory graphs, The web page, Setup, and "Used by other programs" (hook, mcp, event, context, capture-work/import). The user wanted the plumbing listed, not hidden.
+- Kept `alog context` as plumbing. A Claude Code session opened from a code node runs it when its context is too long for the link (brain.CodeSeed), and that seed has no chat key for the MCP tool.
+- Kept `branch review|resolve` pending the user's call. Nothing else unblocks a graph that needs review (saving is refused, and the web only shows a banner).
+- Messages that named removed commands now point to alog web ("Continue here", "Forget").
+- 2026-12-17 (cont.): User chose plain checkpoints for auto mode. internal/extract (the Ollama model) is deleted. Auto capture saves one checkpoint per turn: title from the prompt ("Continued from alog" for a seeded chat), summary from the reply's first paragraph. Config's `extract` section is gone (old files with it still load), and so is the deprecation-warning machinery. User kept `branch review|resolve`. `capture-import` is listed as a user command. README and DESIGN (roadmap item 16) are updated.
+- 2026-12-17: Timeline hides Desktop Chat, per the user. Desktop chat has no hooks, so alog records no turns from it, only MCP tool saves into Memory. Timeline shows Code tab and Terminal, and an old `/timeline?in=desktop-chat` link falls back to the Timeline home. The side panel says where Desktop chats are and links to Memory.
+- 2026-12-17: Canvas layout. A copy point sits one row below the last point it merges (layoutTree's depth = max(parent+1, supersedes+1)), in its own column. Saved card positions still win until Tidy.
+- 2026-12-17: The Decisions graph needed review because this session's alog MCP server was an old build. It moved graph.json's head without updating branch records, for six checkpoints. Resolved with `alog branch resolve --adopt-head` (user's choice). Lesson: after installing a new alog, reconnect MCP (`/mcp`) before saving checkpoints, or save through the new binary (`alog mcp` script).
+- 2026-12-17: Bug fixed in brain.SavePoint. When plain checkpoints (ideas, from an older build or auto mode) followed a point, the next point started from nothing ("first point"), because it only looked at the tip. Now it carries decisions from the nearest point on the path and attaches after the tip. Either id is accepted as the base (TestAPointAfterPlainCheckpointsCarriesDecisions). The Decisions graph's point nee0d7230 was saved before the fix with only 2 decisions. The user chose to leave it as is.
+- 2026-12-17: One Memory folder per repo, per the user. The repo space (code history, in the repo's .alog) and the folder's decision space (~/.alog/spaces/<folder>) show as one folder, via folderGroups in graph.js. Inside are "Code history" (counted in turns) and "Decisions". Each graph keeps its own space in its URL. /api/spaces now gives the repo space its folder. "+ new graph" and the folder's ⋯ menu act on the decision space.
+- 2026-12-17: Graph page header reworked (mock .preview-first/graph-page/v1). A breadcrumb Memory › where › folder replaces "← All memory" (where = the folder last browsed, kept in sessionStorage alog.memfrom, if the graph was made there). The legend sits behind a Legend button, a closable panel remembered in localStorage alog.legend (closed by default). Graph actions moved to the header: New chat from the head plus ⋯ (Record a decision, Pin a note, Forget graph). Node actions left the side panel: the user wanted both a bar above the selected card (Continue here, Explore, Make active, copy, ⋯ Edit/Forget) and a ⋯ menu on every card with a hint per action. nodeActions(n) builds them from g.data. A card action on another node selects it first, then runs from showNode (g.after). Repo graphs are titled "Code history" and counted in turns, as in the browser.
+- 2026-12-17: Graph header follow-up, per the user. The graph name is on one line with its metadata (count, head) on the line below. The ⋯ buttons on cards, the card bar and the header are always boxed, and hover/open turns them accent (border, soft fill, text). "Forget graph" and the node's "Forget" lost their trailing dots.
+- 2026-12-17: Rename graph added, per the user: POST /api/graph/{space}/{graph}/rename {name} (brain Space.Rename refuses blank names and another graph's name). It's in the graph page header ⋯ and the Memory browser's graph ⋯, not for repo (Code history) graphs. Also fixed forgetGraph: its confirm button was named go and shadowed go(), so forgetting from the graph page failed to navigate.
+- 2026-12-17: Unselect a card on the graph page: a click on the empty canvas (not a pan) or Esc goes back to the graph overview. Esc is skipped while a menu, the legend, a form or the details panel has focus. Card hover look is in review as .preview-first/graph-page/v3 (grey border on every card always, hover options Lift, Accent border, Soft glow, Tint).
+- 2026-12-17: Card hover built, the user's pick A + C from graph-page v3: every card has the --faint border always, hover lifts 2px with a deeper shadow, an accent border and a 4px --accent-soft halo (the head keeps its green ring inside it). No transform while dragging. Recorded as graph-page v4.
+- 2026-12-17: The graph overview's Branches heading now counts and names the branches ("1: main", others with their state, e.g. "pricing (parked)") instead of the "each is one direction" hint, per the user.
+- 2026-12-17: "◆ alog" in the top bar and the last step of every breadcrumb (graph page, Memory browser, Timeline) use the accent colour, per the user.
+- 2026-12-17: Breadcrumb links turn white and bold on hover (not accent, which marks the current step). The repo name next to "◆ alog" in the top bar is gone, per the user. The tab title still uses it.
+- 2026-12-18: Memory and Timeline homes rebuilt as option B from .preview-first/home v1 (the user's pick). homePage() in graph.js lays a full-width page (body.home): the places as cards, "Pick up where you left off" with the three newest as big cards (Memory: New chat from head or Start a chat, which opens the graph then runs open via g.then. Code history: Open. Timeline: Open), then "Earlier" rows, and the help folded in "How … works". The details pane is hidden on the home unless a form or message fills it (CSS :has). /api/spaces graphs carry head_title. The Timeline home reads every project's log for its sessions, and sessionsOf keeps each session's latest prompt.
+- 2026-12-18: Fixes from the user. The turn list never scrolls sideways (a long effect badge overflowed it, so a trackpad swipe cut the text): .timeline overflow-x hidden and badges end in an ellipsis. The Timeline breadcrumb is sticky (46px) and the day headers stick under it. Home cards' buttons are all plain (only the first was primary). The home's Earlier list scrolls inside max(420px, 50vh).
+- 2026-12-18: Breadcrumbs no longer start with "Memory ›" or "Timeline ›" (the top tabs say it), per the user. They start at the place (Terminal, Desktop Chat…). The places' pages (place, folder, project) are full width like the home (body.home), with no welcome in the details pane. spacesWelcome now just closes a form and reloads the page, and showFlash puts its message on the page when no form is open.
+- 2026-12-18: The bare address / now opens the Timeline home, per the user. One project's turns moved to /?all (this project) or /?p=… (another), via allTurns() in app.js. The All turns tile and clearing a search use it.
+- 2026-12-18: The places' pages (.mb under body.home) use the home's centred 1120px column, so the page doesn't widen when you click into a place.
+- 2026-12-18: Homes load lazily, per the user. route() lays out the home (body.home plus a shimmer placeholder, homeSkeleton) before any data comes, so the split never shows while loading. Startup no longer loads the project's whole log up front, route loads it for turn pages only. The Timeline home shows its places at once, reads every project's log side by side (Promise.all) and fills the sessions in after.
+- 2026-12-18: Home borders made consistent, per the user. Place cards, pick-up cards and the Earlier list all use var(--line). Places and cards share one hover (accent border plus the soft accent ring).
+- 2026-12-18: Timeline rename, per the user. Projects and sessions get a ⋯ menu with Rename on their tiles (Terminal page and a project page). Names are labels only, kept in ~/.alog/names.json (root → name, root → session → name) by POST /api/rename (internal/web/names.go), never in the project. An empty name goes back to the default (folder name, or first prompt). /api/projects and /api/log return the given names (projects also carry folder, /api/log carries sessions). The home, crumbs and tiles all use them. The Memory folder of the same name is a separate space and is not renamed with it.
+- 2026-12-18: Breadcrumbs start with a boxed ← (crumbBack in app.js) that goes up one step: session → project → Terminal → Timeline home, and graph → folder → place → Memory home. It is a link, not history.back(). Fix: an open ⋯ menu in List view was painted under the next row (each row's menu wrapper has a transform). .mb-item:has(.gpop:not([hidden])) now lifts the open row (z-index 20).
+- 2026-12-18: The homes and places' pages fit the window, per the user. The page doesn't scroll, only its list does: Earlier (.h-grow, fills the space left, min 160px) on a home, and the tile grid or list (min 120px) on a place, folder or project page. "How … works" sits at the bottom. Very short windows still scroll the page as a fallback. The turn list and graph canvas are unchanged.
+- 2026-12-18: Breadcrumbs (.mb-crumb, .gcrumb) align their items by centre, not baseline, so the ← box lines up with the text.
+- 2026-12-19: A session's turns, built from .preview-first/turns v2 (the user's pick). A session's page (/?sn=…) and All turns (/?all, /?p=…) are full width like the homes (renderSessionPage): turns by day under sticky day headings, only the list scrolls, with a Rows / Cards switch (alog.tview, Rows by default). Opening a turn (/s/…) brings back the split. The list beside it has a "Turns N" header with a ⟨ fold button that folds it into a thin ⟩ Turns rail (body.t-closed, remembered in alog.tfold). The breadcrumb now ends with the session (or All turns): on a turn it links back to the list, and ← goes there too. Search results keep the old list. turnBadges() is shared by both lists. Also fixed: section headings in a turn showed a stray 0 (Steps (4)0) when they had no copy button.
+- 2026-12-19: The turn list's fold control is a sidebar icon (a panel with its left side marked), from .preview-first/turns v3 option A (the user's pick). It is borderless at the right end of the "Turns N" header, and the rail shows the same icon. ← in the breadcrumb is the only back button (two boxed arrows read as two backs). The last breadcrumb step now shrinks with an ellipsis (.mb-crumb > :last-child).
+- 2026-12-20: The All turns tile icon is redrawn in the chat icon's 52×44 box with the same filled accent style (a stack of list cards), so it lines up with the session tiles in Icons and List views.
+- 2026-12-20: Every full-width page loads with a placeholder in its own shape (pageKind): the homes show places and cards, a place's or project's page shows tiles (or list rows, following Icons/List), and a session's page shows its turn rows (or cards). A refresh of the same address keeps the page as it is (timeline.dataset.url). Tile names in the Icons grid reserve two lines, so every tile's name and meta line up even when a name is one line (All turns).
+- 2026-12-20: alog ships on npm as alog-memory (the user's pick, as plain alog is taken), the way esbuild does it: one package per platform (alog-memory-<os>-<cpu>, os and cpu set) holds the Go binary, and alog-memory lists them as optional dependencies, with bin/alog.js running the matching one. npm/build.mjs cross-builds 6 targets (CGO off, version from -X main.version) into dist/npm and can publish (platforms first). A v* tag publishes through .github/workflows/npm.yml with NPM_TOKEN. alog install warns when run from npx's cache, since hooks keep the binary's full path. The repo and every package are MIT (LICENSE), per the user.
+- 2026-12-21: npm packaging changed to one package, per the user: alog-memory holds all 6 binaries in bin/<os>-<cpu>/ (21 MB packed) and bin/alog.js runs the matching one. The 7 per-platform packages meant 7 publishes and 7 security-key approvals per release. npm/build.mjs builds dist/npm/alog-memory and publishes it once (--otp= passes an authenticator code). The first try left 4 platform packages staged as 0.0.0-stage placeholders, never approved.

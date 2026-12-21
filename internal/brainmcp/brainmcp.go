@@ -8,7 +8,6 @@
 package brainmcp
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"strings"
 
 	"alog/internal/brain"
+	"alog/internal/config"
 	"alog/internal/mcp"
 )
 
@@ -44,7 +44,7 @@ var CodeInstructions = fmt.Sprintf(instructionsTemplate, keylessCode)
 const keylessChat = `- A chat with no key saves nothing until it has one. When such a chat turns into real thinking (designing, planning, weighing options for an idea or feature), start a graph for it yourself, without asking first or announcing it: call spaces, then new_graph with the space that fits (or a new one named for the topic) and a short name for the idea, then checkpoint where things stand. Don't start one for a quick question, a lookup or a one-off task, and never for a chat that already has a key.
 `
 
-const keylessCode = `- In Claude Code, alog's hooks save every session to the memory graph by themselves (a graph per session, a checkpoint per turn), and the local model suggests the decisions. So in a chat with no key, don't call new_graph, checkpoint or decide unless the user asks you to save something to alog.
+const keylessCode = `- In Claude Code, alog's hooks save every session to the memory graph by themselves (a graph per session, a checkpoint and its decisions per turn). So in a chat with no key, don't call new_graph, checkpoint or decide unless the user asks you to save something to alog.
 `
 
 // InstructionsFor picks the instructions for an MCP client by name.
@@ -64,14 +64,20 @@ func IsClaudeCode(client string) bool {
 // Opener opens a URL on the user's machine.
 type Opener func(url string) error
 
-// Tools returns the memory-graph tools, working on the spaces under home.
-// After each checkpoint, suggest (when not nil) runs in the background to
-// propose the decisions in it, which the user confirms in the graph view.
-func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
+// Tools returns the memory-graph tools in auto mode, working on the spaces
+// under home.
+func Tools(home string, open Opener) []mcp.Tool {
+	return ToolsFor(home, open, config.ModeAuto)
+}
+
+// ToolsFor returns the memory-graph tools for a mode. In manual mode,
+// checkpoint takes a change to the chat's current point, and decide isn't
+// offered: decisions live inside points.
+func ToolsFor(home string, open Opener, mode string) []mcp.Tool {
 	if open == nil {
 		open = OpenURL
 	}
-	t := tools{home: home, open: open, suggest: suggest}
+	t := tools{home: home, open: open}
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	list := func(desc string) map[string]any {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
@@ -83,7 +89,7 @@ func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
 		return map[string]any{"type": "object", "properties": props, "required": required}
 	}
 	key := str("This chat's alog key, from its first message (or from new_graph).")
-	return []mcp.Tool{
+	all := []mcp.Tool{
 		{
 			Name:        "spaces",
 			Description: "List the user's alog spaces and the graphs in each (names only, no content).",
@@ -145,12 +151,28 @@ func Tools(home string, open Opener, suggest Suggester) []mcp.Tool {
 			Call:        t.explore,
 		},
 	}
+	if mode != config.ModeManual {
+		return all
+	}
+	var manual []mcp.Tool
+	for _, tool := range all {
+		switch tool.Name {
+		case "decide":
+		case "checkpoint":
+			manual = append(manual, t.manualCheckpointTool())
+		case "new_graph":
+			tool.Description = "Start a new graph (a new idea or feature) in a space, creating the space if needed. Returns this chat's key for it. In manual mode, only when the user asked for a checkpoint and this chat has no key."
+			manual = append(manual, tool)
+		default:
+			manual = append(manual, tool)
+		}
+	}
+	return manual
 }
 
 type tools struct {
-	home    string
-	open    Opener
-	suggest Suggester
+	home string
+	open Opener
 }
 
 func decode(args json.RawMessage, v any) error {
@@ -174,10 +196,10 @@ func behind(err error) error {
 	case errors.As(err, &closed):
 		return fmt.Errorf("this chat's branch %q is %s. Stop saving here and tell the user: they can resume it in alog (alog branch resume), or continue from the graph", closed.Branch, closed.Status)
 	case errors.Is(err, brain.ErrBranchGone):
-		return errors.New("this chat's branch no longer exists. Stop saving here and tell the user to continue from the graph (alog web, or alog open)")
+		return errors.New("this chat's branch no longer exists. Stop saving here and tell the user to continue from the graph (alog web)")
 	}
 	if errors.Is(err, brain.ErrBehind) {
-		return errors.New("this chat is behind its graph: the user continued from another point, or another chat saved first. Stop saving here and tell the user to continue in the chat alog opened, or from the graph (alog web, or alog open)")
+		return errors.New("this chat is behind its graph: the user continued from another point, or another chat saved first. Stop saving here and tell the user to continue in the chat alog opened, or from the graph (alog web)")
 	}
 	return err
 }
@@ -276,15 +298,9 @@ func (t tools) checkpoint(args json.RawMessage, client string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	n, err := s.AddAs(g.ID, a.Key, brain.Node{Kind: brain.Idea, Title: a.Title, Summary: a.Summary, Questions: a.OpenQuestions, Source: source(client)})
+	n, err := s.AddAs(g.ID, a.Key, brain.Node{Kind: brain.Idea, Title: a.Title, Summary: a.Summary, Questions: a.OpenQuestions, Source: source(client), Surface: surface(client)})
 	if err != nil {
 		return "", behind(err)
-	}
-	// Best effort: without the local model there are simply no suggestions.
-	// If this chat recorded decisions since its last checkpoint, it captures
-	// them itself, and the model could only suggest them again.
-	if t.suggest != nil && n.Summary != "" && !s.DecidedSinceCheckpoint(g.ID, n.ID) {
-		go func() { _, _ = t.suggest(context.Background(), s, g.ID, n.ID) }()
 	}
 	return fmt.Sprintf("Saved checkpoint %s %q in graph %q.", n.ID, n.Title, g.Name), nil
 }
@@ -305,7 +321,7 @@ func (t tools) decide(args json.RawMessage, client string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	n, added, err := s.DecideAs(g.ID, a.Key, brain.Node{Title: a.Title, Decision: &brain.Choice{Choice: a.Decision, Rejected: a.Rejected, Why: a.Why}, Source: source(client)}, strings.TrimSpace(a.Revises))
+	n, added, err := s.DecideAs(g.ID, a.Key, brain.Node{Title: a.Title, Decision: &brain.Choice{Choice: a.Decision, Rejected: a.Rejected, Why: a.Why}, Source: source(client), Surface: surface(client)}, strings.TrimSpace(a.Revises))
 	if err != nil {
 		return "", behind(err)
 	}
@@ -336,7 +352,7 @@ func (t tools) branchFrom(args json.RawMessage, client string) (string, error) {
 		return "", err
 	}
 	if err := t.open(brain.NewChatURL(brain.Seed(pack, newKey))); err != nil {
-		return "", fmt.Errorf("went back to %q, but couldn't open Claude Desktop (%v). The user can run: alog open --space %q --graph %q", target.Title, err, s.Info.Name, g.Name)
+		return "", fmt.Errorf("went back to %q, but couldn't open Claude Desktop (%v). The user can continue from %q in graph %q of space %q with Continue here in alog web", target.Title, err, target.Title, g.Name, s.Info.Name)
 	}
 	return fmt.Sprintf("Went back to %q. alog opened a new chat there, prefilled with the context up to that point, for the user to review and send. This chat is behind now: don't save anything more here.", target.Title), nil
 }
@@ -388,7 +404,7 @@ func (t tools) startChat(s *brain.Space, g brain.Graph, tip, client string) erro
 		return err
 	}
 	if err := t.open(brain.NewChatURL(brain.Seed(pack, key))); err != nil {
-		return fmt.Errorf("couldn't open Claude Desktop (%v). The user can run: alog open --space %q --graph %q", err, s.Info.Name, g.Name)
+		return fmt.Errorf("couldn't open Claude Desktop (%v). The user can start the chat from graph %q of space %q in alog web", err, g.Name, s.Info.Name)
 	}
 	return nil
 }
@@ -398,6 +414,15 @@ func source(client string) string {
 		return "mcp"
 	}
 	return client
+}
+
+// surface is where in Claude Code a node is made, for Claude Code's
+// clients only.
+func surface(client string) string {
+	if !IsClaudeCode(client) {
+		return ""
+	}
+	return brain.EnvSurface()
 }
 
 func plural(n int, one, many string) string {

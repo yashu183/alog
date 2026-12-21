@@ -41,9 +41,23 @@ const (
 	Decision Kind = "decision" // something the user decided
 	Note     Kind = "note"     // something the user pinned by hand
 	Code     Kind = "code"     // a code snapshot (a repo space's shadow commit)
+	// Point is a decision point: the complete decisions and open questions
+	// at one checkpoint the user asked for (manual mode). Only SavePoint
+	// writes one, and it is never edited.
+	Point Kind = "point"
+	// Aside is a side topic the user asked to save: something they wanted to
+	// learn or talk about that isn't a decision on this line (a title and a
+	// summary). It hangs beside the chat's point and never moves the chat,
+	// a branch or the head. Only SavePoint writes one.
+	Aside Kind = "aside"
 )
 
-var validKinds = map[Kind]bool{Idea: true, Decision: true, Note: true, Code: true}
+var validKinds = map[Kind]bool{Idea: true, Decision: true, Note: true, Code: true, Point: true, Aside: true}
+
+// sideNode reports whether n stands beside a line rather than on one: an
+// aside, or an option nobody picked (a picked option has a child or is a
+// branch's tip). Neither is a branch.
+func sideNode(n Node) bool { return n.Kind == Aside || (n.Kind == Point && n.Option) }
 
 // Space kinds.
 const (
@@ -85,6 +99,10 @@ type Node struct {
 	Questions []string `json:"questions,omitempty"`
 	// Source says what created the node ("claude-desktop", "cli", …).
 	Source string `json:"source,omitempty"`
+	// Surface is where in Claude Code the node was made: "terminal" or
+	// "code-tab" (Claude Desktop's Code tab). Empty for everything else,
+	// and for nodes saved before it was recorded.
+	Surface string `json:"surface,omitempty"`
 	// Fingerprint is the fingerprint of the context the node was created from.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// CopiedFrom names where a copied node came from ("<graph name>").
@@ -93,9 +111,23 @@ type Node struct {
 	// one stays as history and is no longer current. Only DecideAs sets it.
 	Revises string `json:"revises,omitempty"`
 	// Snapshot is the shadow commit of a code node.
-	Snapshot string    `json:"snapshot,omitempty"`
-	Created  time.Time `json:"created"`
-	Updated  time.Time `json:"updated,omitzero"`
+	Snapshot string `json:"snapshot,omitempty"`
+
+	// Schema is the version of a point's layout (PointSchema).
+	Schema int `json:"schema,omitempty"`
+	// Decisions are a point's complete current decisions.
+	Decisions []PointDecision `json:"decisions,omitempty"`
+	// OpenQuestions are a point's open questions, apart from its decisions.
+	OpenQuestions []Question `json:"open_questions,omitempty"`
+	// Option marks a point saved as one of the options Claude laid out at
+	// the chat's point: beside it until the user picks it.
+	Option bool `json:"option,omitempty"`
+	// Supersedes names the point this one replaces: the chat's point when
+	// a decision changed, merged into this copy and kept as history.
+	Supersedes string `json:"supersedes,omitempty"`
+
+	Created time.Time `json:"created"`
+	Updated time.Time `json:"updated,omitzero"`
 }
 
 // Graph is one line of thinking.
@@ -145,7 +177,7 @@ func (e *StaleError) Error() string {
 	case e.Parent == "":
 		return fmt.Sprintf("graph %q already has nodes: name the head %s as the parent", e.Graph, e.Head)
 	case e.ParentActive:
-		return fmt.Sprintf("%s is behind the head %s of graph %q: continue from %s first (alog node use %s), or load the head's context", e.Parent, e.Head, e.Graph, e.Parent, e.Parent)
+		return fmt.Sprintf("%s is behind the head %s of graph %q: continue from %s first (Continue here in alog web), or load the head's context", e.Parent, e.Head, e.Graph, e.Parent)
 	default:
 		return fmt.Sprintf("%s is not on the active path of graph %q (head %s): start a new chat from the graph instead of continuing this one", e.Parent, e.Graph, e.Head)
 	}
@@ -642,6 +674,9 @@ func (s *Space) Add(gid string, n Node) (Node, error) {
 	if n.Kind == "" {
 		n.Kind = Idea
 	}
+	if n.Kind == Point || n.Kind == Aside {
+		return Node{}, ErrPointOnly
+	}
 	if err := clean(&n); err != nil {
 		return Node{}, err
 	}
@@ -701,25 +736,46 @@ func (s *Space) addLocked(gid string, g Graph, f *branchFile, n Node, chats *pen
 // The branch's tip moves to it, and the head too when the branch is selected:
 // no other branch changes. Call with the lock held.
 func (s *Space) addOn(gid string, g Graph, f *branchFile, i int, n Node, chats *pendingChats) (Node, error) {
+	return s.moveTo(gid, g, f, i, n, chats, n.Parent)
+}
+
+// moveTo writes node n and moves branch i's tip from from to it: under the
+// tip (addOn), or beside it, for a point that supersedes the tip. The head
+// moves too when the branch is selected. Call with the lock held.
+func (s *Space) moveTo(gid string, g Graph, f *branchFile, i int, n Node, chats *pendingChats, from string) (Node, error) {
 	b := &f.Branches[i]
-	if n.Parent != b.Tip {
-		return Node{}, fmt.Errorf("branch %q ends at %s, not %s: %w", b.Name, orNone(b.Tip), orNone(n.Parent), ErrBehind)
+	if from != b.Tip {
+		return Node{}, fmt.Errorf("branch %q ends at %s, not %s: %w", b.Name, orNone(b.Tip), orNone(from), ErrBehind)
 	}
 	n, err := s.writeNew(gid, n)
 	if err != nil {
 		return Node{}, err
 	}
-	from := b.Tip
-	b.Tip = n.ID
+	return n, s.advance(gid, g, f, i, n.ID, chats, from)
+}
+
+// advance moves branch i's tip from from to the existing node nid, and the
+// head too when the branch is selected. Call with the lock held.
+func (s *Space) advance(gid string, g Graph, f *branchFile, i int, nid string, chats *pendingChats, from string) error {
+	b := &f.Branches[i]
+	if from != b.Tip {
+		return fmt.Errorf("branch %q ends at %s, not %s: %w", b.Name, orNone(b.Tip), orNone(from), ErrBehind)
+	}
+	b.Tip = nid
 	head := g.Head
 	if b.Status == Selected {
-		head = n.ID
+		head = nid
 	}
 	if chats != nil {
-		chats.Branch, chats.From, chats.To, chats.Seq = b.ID, from, n.ID, f.Seq+1
+		// The chat moves from where it was: the tip, unless the caller says
+		// otherwise (a chat taken onto a new branch is at another node).
+		if chats.From == "" {
+			chats.From = from
+		}
+		chats.Branch, chats.To, chats.Seq = b.ID, nid, f.Seq+1
 		f.Pending = chats
 	}
-	return n, s.commit(gid, &g, f, head)
+	return s.commit(gid, &g, f, head)
 }
 
 // writeNew writes node n, under n.Parent, as a new node file. Call with the
@@ -790,6 +846,9 @@ func (s *Space) Edit(gid, nid string, change func(*Node)) (Node, error) {
 	old, err := s.loadNode(gid, nid)
 	if err != nil {
 		return Node{}, err
+	}
+	if old.Kind == Point || old.Kind == Aside {
+		return Node{}, ErrPointImmutable
 	}
 	n := old
 	if old.Decision != nil {
@@ -914,7 +973,9 @@ func (s *Space) forget(gid, nid string, code bool) ([]Node, error) {
 	if err := s.dropChats(gid, gone); err != nil {
 		return nil, err
 	}
-	if err := s.dropSuggestions(gid, gone); err != nil {
+	// suggestions.json is left from the removed suggested-decisions feature:
+	// it may quote forgotten nodes, so it goes too.
+	if err := os.Remove(filepath.Join(s.graphDir(gid), "suggestions.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	// Delete children before parents, so an interrupted forget leaves no orphans.
@@ -1090,4 +1151,24 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// Surfaces, from where Claude Code was started.
+const (
+	SurfaceTerminal = "terminal"
+	SurfaceCodeTab  = "code-tab"
+)
+
+// EnvSurface is the surface of the Claude Code process alog runs under,
+// from the CLAUDE_CODE_ENTRYPOINT it sets: "cli" is the terminal, any other
+// value Claude Desktop's Code tab. Empty outside Claude Code.
+func EnvSurface() string {
+	switch e := os.Getenv("CLAUDE_CODE_ENTRYPOINT"); e {
+	case "":
+		return ""
+	case "cli":
+		return SurfaceTerminal
+	default:
+		return SurfaceCodeTab
+	}
 }

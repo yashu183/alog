@@ -189,6 +189,9 @@ func (s *Space) addAs(gid, key string, n Node, check func(path []Node, n *Node) 
 	if n.Kind == "" {
 		n.Kind = Idea
 	}
+	if n.Kind == Point || n.Kind == Aside {
+		return Node{}, false, ErrPointOnly
+	}
 	if err := clean(&n); err != nil {
 		return Node{}, false, err
 	}

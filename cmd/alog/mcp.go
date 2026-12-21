@@ -10,6 +10,7 @@ import (
 
 	"alog/internal/brain"
 	"alog/internal/brainmcp"
+	"alog/internal/config"
 	"alog/internal/engine"
 	"alog/internal/event"
 	"alog/internal/mcp"
@@ -32,15 +33,23 @@ func cmdMCP(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := mcp.Server{Version: version, InstructionsFor: brainmcp.InstructionsFor, Tools: brainmcp.Tools(home, nil, brainmcp.AutoDecide(home))}
 	root := firstNonEmpty(*dir, os.Getenv("ALOG_DIR"), os.Getenv("CLAUDE_PROJECT_DIR"), os.Getenv("CURSOR_PROJECT_DIR"), ".")
-	if _, err := store.Find(root); err == nil {
+	return mcpServer(home, root, homeMode(home)).Serve(os.Stdin, os.Stdout)
+}
+
+// mcpServer is alog's MCP server for a mode. The mode is read once: Claude
+// reads the instructions only when a session starts. In manual mode nothing
+// saves on its own, so log_decision isn't offered in projects either.
+func mcpServer(home, root, mode string) mcp.Server {
+	instructions := brainmcp.InstructionsForMode(mode)
+	srv := mcp.Server{Version: version, InstructionsFor: instructions, Tools: brainmcp.ToolsFor(home, nil, mode)}
+	if _, err := store.Find(root); err == nil && mode != config.ModeManual {
 		srv.InstructionsFor = func(client string) string {
-			return mcp.DecisionInstructions + "\n\n" + brainmcp.InstructionsFor(client)
+			return mcp.DecisionInstructions + "\n\n" + instructions(client)
 		}
 		srv.Tools = append([]mcp.Tool{mcp.DecisionTool(decisionLogger(root))}, srv.Tools...)
 	}
-	return srv.Serve(os.Stdin, os.Stdout)
+	return srv
 }
 
 // decisionLogger records log_decision calls into the project at root.
@@ -71,7 +80,7 @@ func decisionLogger(root string) mcp.LogFunc {
 }
 
 // pickSession chooses the session a decision belongs to: the one named by
-// ALOG_SESSION (set by `alog run`), else the most recently active session with
+// ALOG_SESSION (set by whoever starts the agent), else the most recently active session with
 // an open turn, else the most recent session (the decision joins its last turn).
 func pickSession(st store.Store, named string) (store.SessionState, error) {
 	if named != "" {

@@ -256,10 +256,18 @@ func (e *ClosedError) Error() string {
 }
 func (e *ClosedError) Is(target error) bool { return target == ErrBehind || target == ErrBranchClosed }
 
-// formatVersion is the storage format this alog writes. Format 2 adds
-// branches.json. A space records the highest format written to it, so later
-// binaries can refuse data newer than they understand.
-const formatVersion = 2
+// formatVersion is the newest storage format this alog knows. Format 2 adds
+// branches.json, format 3 point nodes. A space records the highest format
+// written to it, so older binaries refuse data newer than they understand:
+// one that knows only format 2 would read a point as an idea and could drop
+// its decisions.
+const formatVersion = 3
+
+// Formats a write can need.
+const (
+	formatBranches = 2
+	formatPoints   = 3
+)
 
 func (s *Space) formatPath() string { return filepath.Join(s.Dir, "format") }
 
@@ -281,14 +289,16 @@ func (s *Space) checkFormat() error {
 	return nil
 }
 
-func (s *Space) markFormat() error {
+// markFormat records that the space holds data of format v, unless it
+// already records v or newer.
+func (s *Space) markFormat(v int) error {
 	if data, err := os.ReadFile(s.formatPath()); err == nil {
-		if v, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && v >= formatVersion {
+		if have, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && have >= v {
 			return nil
 		}
 	}
 	tmp := s.formatPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(formatVersion)+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(v)+"\n"), 0o644); err != nil {
 		return err
 	}
 	return os.Rename(tmp, s.formatPath())
@@ -466,7 +476,7 @@ func (s *Space) commit(gid string, g *Graph, f *branchFile, head string) error {
 		f.Pending = nil
 	}
 	if f.recorded() {
-		if err := s.markFormat(); err != nil {
+		if err := s.markFormat(formatBranches); err != nil {
 			return err
 		}
 	}
@@ -494,13 +504,21 @@ func (s *Space) commit(gid string, g *Graph, f *branchFile, head string) error {
 // selected and every other line abandoned, with no reason. Worked-out
 // branches are named after their first node, and their id comes from it, so
 // it stays the same as the line grows.
+//
+// A point merged into a later copy (superseded) isn't a branch, even as a
+// leaf: its decisions live on in the copy, so its line is history. Nor is
+// an aside or an option nobody picked: they stand beside a line.
 func derive(nodes []Node, head string, recorded []Branch) []Branch {
 	byID := map[string]Node{}
 	hasChild := map[string]bool{}
+	merged := map[string]bool{}
 	for _, n := range nodes {
 		byID[n.ID] = n
 		if n.Parent != "" {
 			hasChild[n.Parent] = true
+		}
+		if n.Kind == Point && n.Supersedes != "" {
+			merged[n.Supersedes] = true
 		}
 	}
 	out := append([]Branch(nil), recorded...)
@@ -554,7 +572,7 @@ func derive(nodes []Node, head string, recorded []Branch) []Branch {
 	}
 	var leaves []Node
 	for _, n := range nodes {
-		if !hasChild[n.ID] && !covered[n.ID] {
+		if !hasChild[n.ID] && !covered[n.ID] && !((merged[n.ID] || sideNode(n)) && n.ID != head) {
 			leaves = append(leaves, n)
 		}
 	}

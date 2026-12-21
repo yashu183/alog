@@ -89,8 +89,8 @@ test("extension against a real project", { skip: !BIN || !ROOT }, async () => {
     const linkArgs = (cmd) => JSON.parse(decodeURIComponent(md.match(new RegExp(`command:${cmd}\\?([^)\\s]+)`))[1]));
     await commands["alog.openCheckpoint"](...linkArgs("alog.openCheckpoint"));
     await commands["alog.openWhy"](...linkArgs("alog.openWhy"));
-    assert.match(opened[0], /^http:\/\/127\.0\.0\.1:\d+\/#\/s\/[0-9a-f]{40}$/);
-    assert.match(opened[1], /^http:\/\/127\.0\.0\.1:\d+\/#\/why\/app\.go(%3A|:)2$/);
+    assert.match(opened[0], /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{40}$/);
+    assert.match(opened[1], /^http:\/\/127\.0\.0\.1:\d+\/why\/app\.go(%3A|:)2$/);
     opened.length = 0;
 
     // 2. The restore link's arguments, as VS Code would pass them.
@@ -128,7 +128,7 @@ test("extension against a real project", { skip: !BIN || !ROOT }, async () => {
 
     // 7. Opening a checkpoint opens the localhost URL.
     await commands["alog.openCheckpoint"](ROOT, baseline);
-    assert.match(opened[0], /^http:\/\/127\.0\.0\.1:\d+\/#\/s\/[0-9a-f]{40}$/);
+    assert.match(opened[0], /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{40}$/);
   } finally {
     ext.deactivate();
   }

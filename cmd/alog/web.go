@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"alog/internal/brain"
-	"alog/internal/brainmcp"
 	"alog/internal/engine"
 	"alog/internal/store"
 	"alog/internal/web"
@@ -28,7 +27,7 @@ func cmdWeb(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &web.Server{Home: home, Suggest: brainmcp.LocalModel(home)}
+	srv := &web.Server{Home: home}
 	eng, err := engine.Open(*dir)
 	switch {
 	case err == nil:
@@ -44,7 +43,7 @@ func cmdWeb(args []string) error {
 	}
 	url := "http://" + ln.Addr().String() + "/"
 	if srv.Eng == nil {
-		url += "#/g"
+		url += "g"
 	}
 	fmt.Fprintf(os.Stderr, "alog web: %s  (this machine only; Ctrl-C to stop)\n", url)
 	if *open {
