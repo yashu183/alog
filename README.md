@@ -50,7 +50,7 @@ go test ./...
 ## Record Claude Code sessions
 
 ```bash
-go install ./cmd/alog          # puts alog in ~/go/bin
+npm i -g alog-memory           # or: go install ./cmd/alog
 cd /some/project
 alog install claude-code       # alog init + hooks in .claude/settings.local.json
 # ... use Claude Code as usual ...
@@ -70,11 +70,11 @@ alog uses only Cursor's observing hooks, never the ones that can allow or block 
 
 ## Let the agent log its own decisions (MCP)
 
-`alog mcp` is an MCP server with one tool, `log_decision`. Agents that call it record their
-decisions as they make them, with reasons and rejected options. These show as `•` (inferred ones are `◦`).
+`alog mcp` is an MCP server. Its `log_decision` tool lets agents record their decisions as they make them,
+with reasons and rejected options. These show as `•`. It also serves the memory-graph tools (see below).
 
 ```bash
-claude mcp add alog -- ~/go/bin/alog mcp          # Claude Code
+claude mcp add alog -- "$(command -v alog)" mcp   # Claude Code
 # Cursor: add {"mcpServers": {"alog": {"command": "/path/to/alog", "args": ["mcp"]}}} to .cursor/mcp.json
 ```
 
@@ -97,7 +97,7 @@ alog why src/auth.js         # every snapshot that touched the file
 
 ```bash
 alog search rate limit                # words in prompts, decisions, rejected options, files…
-alog search '"token bucket"' file:src/ agent:cursor is:inferred
+alog search '"token bucket"' file:src/ agent:cursor is:logged
 alog search is:effect                 # every turn that pushed, deployed, wrote to a database…
 alog web --open                       # timeline in your browser at http://127.0.0.1:7070
 ```
@@ -163,12 +163,14 @@ alog install claude-desktop        # then restart Claude Desktop
 ```
 
 The alog skill (`plugin/skills/alog-memory/SKILL.md`) makes Claude offer "Checkpoint · Skip" in Desktop chats. Desktop lists
-plugins installed for Claude Code, so install it as one from this repo, then restart Desktop:
+plugins installed for Claude Code, so install it as one from GitHub, then restart Desktop:
 
 ```bash
-claude plugin marketplace add /path/to/decision-log
+claude plugin marketplace add yashu183/alog
 claude plugin install alog@alog
 ```
+
+Without Claude Code, zip the `plugin/skills/alog-memory` folder and upload it as a skill in Claude Desktop's settings.
 
 - **Start a graph:** in any chat, say *"start a new alog graph called pricing in my Startup ideas space"*.
   - Claude then saves checkpoints as the idea moves forward, and records your decisions.
